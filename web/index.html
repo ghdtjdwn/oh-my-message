@@ -600,7 +600,7 @@ function themeChanged(t) {
 }
 function greeting() {
   const h = new Date().getHours(), first = (profName || "").split(/\s+/)[0];
-  if (LANG === "ko") return (h < 5 ? "좋은 밤이에요" : h < 12 ? "좋은 아침이에요" : h < 18 ? "좋은 오후예요" : "좋은 저녁이에요") + (first ? ", " + first + "님" : "");
+  if (LANG === "ko") return first ? `안녕하세요, ${first}님` : "안녕하세요.";  // Claude 한국어 리소스의 "Hello, {name}" / "Hi there."
   return (h < 5 ? "Good evening" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening") + (first ? ", " + first : "");
 }  // 사이드바: all | k(Search=카톡) | i(Artifacts=인스타)
 const cache = new Map();  // 한 번 읽은 방의 대화: 다시 열면 바로 보여 주고 뒤에서 새로 읽음
