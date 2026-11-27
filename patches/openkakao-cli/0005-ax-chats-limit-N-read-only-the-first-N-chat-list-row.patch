@@ -1,0 +1,117 @@
+From fa2b79a83ed88177aac6308c5129d595a6395dc8 Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 17:17:05 +0900
+Subject: [PATCH] ax-chats --limit N: read only the first N chat-list rows
+
+A whole-list snapshot reads every loaded row (about 17-30 s for 335
+rows), too slow to find which chat a notification came from. The first
+rows are the most recent chats; snapshot only those.
+---
+ src/ax_send.rs | 41 +++++++++++++++++++++++++++++++++++++++--
+ src/main.rs    | 10 ++++++++--
+ 2 files changed, 47 insertions(+), 4 deletions(-)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index 902032e..aaae3b4 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -9460,6 +9460,37 @@ end run
+         Ok(rows.into_iter().filter_map(chat_row).collect())
+     }
+ 
++    /// The first `limit` rows of the chat list (most recent first), reading
++    /// only those rows: `scrape_chat_list` snapshots every loaded row (about
++    /// 17 s for 335 rows), too slow to find which chat a notification is from.
++    pub fn scrape_chat_list_top(limit: usize) -> Result<Vec<ChatListRow>> {
++        let pid = find_kakaotalk_pid()?;
++        ensure_ax_permission()?;
++        let app = bounded_application(pid)?;
++        let main_window = find_main_window(&app)?;
++        let snap = ensure_chatrooms_tab(&main_window, true)?;
++        let table = snap
++            .find_first("AXTable")
++            .ok_or_else(|| anyhow!("could not find chat list table in KakaoTalk's AX tree"))?;
++        let rows: Vec<AXUIElement> = table
++            .element
++            .children()
++            .map(|children| {
++                children
++                    .iter()
++                    .filter(|child| role(child) == "AXRow")
++                    .take(limit)
++                    .map(|row| (*row).clone())
++                    .collect()
++            })
++            .unwrap_or_default();
++        Ok(rows
++            .iter()
++            .filter_map(|row| snapshot(row).ok())
++            .filter_map(|node| chat_row(&node))
++            .collect())
++    }
++
+     /// One chat-list row's name, unread badge, time and preview. Rows we
+     /// can't name are `None`.
+     fn chat_row(row: &AxNode) -> Option<ChatListRow> {
+@@ -10362,7 +10393,8 @@ pub use imp::{
+     diagnose, edit_via_ax, export_via_ax, friend_via_ax, launch_kakaotalk_in_background,
+     leave_chat_via_ax, login_via_ax, mark_read_via_ax, open_friend_chat_via_ax,
+     other_space_lookup_available, react_via_ax, read_via_ax, rename_chat_via_ax, reply_via_ax,
+-    scrape_chat_list, search_friends, send_attachment_via_ax, send_via_ax_classified, BubbleAction,
++    scrape_chat_list, scrape_chat_list_top, search_friends, send_attachment_via_ax, send_via_ax_classified,
++    BubbleAction,
+     ChatListRow,
+ };
+ 
+@@ -10567,6 +10599,10 @@ mod stub {
+             "ax-watch (AX automation) is only supported on macOS"
+         ))
+     }
++
++    pub fn scrape_chat_list_top(_limit: usize) -> Result<Vec<ChatListRow>> {
++        scrape_chat_list()
++    }
+ }
+ 
+ #[cfg(not(target_os = "macos"))]
+@@ -10575,7 +10611,8 @@ pub use stub::{
+     diagnose, edit_via_ax, export_via_ax, friend_via_ax, launch_kakaotalk_in_background,
+     leave_chat_via_ax, login_via_ax, mark_read_via_ax, open_friend_chat_via_ax,
+     other_space_lookup_available, react_via_ax, read_via_ax, rename_chat_via_ax, reply_via_ax,
+-    scrape_chat_list, search_friends, send_attachment_via_ax, send_via_ax_classified, BubbleAction,
++    scrape_chat_list, scrape_chat_list_top, search_friends, send_attachment_via_ax, send_via_ax_classified,
++    BubbleAction,
+     ChatListRow,
+ };
+ 
+diff --git a/src/main.rs b/src/main.rs
+index 0ba5847..cc44051 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -637,6 +637,9 @@ enum Commands {
+     AxChats {
+         #[arg(long)]
+         unread: bool,
++        /// Read only the first N rows (most recent chats), much faster than the whole list
++        #[arg(long, value_name = "N")]
++        limit: Option<usize>,
+     },
+     /// Mark one chat read with KakaoTalk's own 읽음 처리, without opening it
+     /// (found through KakaoTalk's chat search by exact name; --pick for
+@@ -1832,8 +1835,11 @@ fn run(cli: Cli) -> Result<()> {
+                 json,
+             })?
+         }
+-        Commands::AxChats { unread } => {
+-            let rows: Vec<_> = ax_send::scrape_chat_list()?
++        Commands::AxChats { unread, limit } => {
++            let rows: Vec<_> = match limit {
++                Some(n) => ax_send::scrape_chat_list_top(n)?,
++                None => ax_send::scrape_chat_list()?,
++            }
+                 .into_iter()
+                 .filter(|row| !unread || row.unread > 0)
+                 .collect();
+-- 
+2.54.0
+

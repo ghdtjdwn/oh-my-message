@@ -1,0 +1,5 @@
+.DS_Store
+helpers/kakao-axwatch/kakao-axwatch
+node_modules/
+*.app/
+__pycache__/

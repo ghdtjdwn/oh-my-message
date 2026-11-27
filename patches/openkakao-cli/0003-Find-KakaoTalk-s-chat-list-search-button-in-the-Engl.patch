@@ -1,0 +1,26 @@
+From 355b2e5a84858ea5bda2b20bfeee64b399d4d4ca Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 15:25:13 +0900
+Subject: [PATCH 3/3] Find KakaoTalk's chat-list search button in the English
+ UI
+
+---
+ src/ax_send.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index 26f3c46..ec22941 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -3927,7 +3927,7 @@ function run(argv) {
+         snap.find_all("AXButton", &mut buttons);
+         buttons
+             .into_iter()
+-            .find(|button| button.description.as_deref() == Some("검색"))
++            .find(|button| matches!(button.description.as_deref(), Some("검색" | "Search")))
+             .map(|button| button.element.clone())
+     }
+ 
+-- 
+2.54.0
+

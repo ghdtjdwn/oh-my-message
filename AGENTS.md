@@ -1,0 +1,53 @@
+# oh-my-message — 작업 안내 (사람·에이전트 공통)
+
+카카오톡과 인스타그램 DM을 Claude Code / Claude / ChatGPT 모양 창에서 주고받는 macOS 도구. 서비스 이름 oh-my-message, 명령 `omm`.
+사용자 문서는 README.md(영어)·README.ko.md(한국어). 이 파일은 코드를 고치는 사람·에이전트용 안내다.
+
+## 구조
+
+| 경로 | 역할 |
+|---|---|
+| `omm` | Python. 웹 서버(`omm serve`), 카톡·인스타 연결, 터미널 모드(`omm`, `omm tail`, `omm repl`), 자체 점검(`omm selftest`, 화면 JS 문법까지) |
+| `web/index.html` | 화면(HTML·CSS·JS 한 파일). 서버가 `__TOKEN__`·`__NAME__` 등만 바꿔 보냄 |
+| `macos/main.swift` | 화면 앱. WKWebView로 `http://127.0.0.1:8765/?app=1`을 띄움. 창 투명도·창 끌기·더블클릭 최대화 신호 처리 |
+| `macos/agent/main.swift` | 에이전트(백그라운드 앱). `omm serve`를 띄우고 죽으면 다시 띄움. 손쉬운 사용·전체 디스크 접근 권한은 여기에 줌 |
+| `macos/build.sh` | 두 앱 빌드. `APP_NAME`으로 이름 변경. 에이전트는 소스가 바뀔 때만 다시 빌드 |
+| `helpers/kakao-axwatch/` | 채팅창마다 대화 목록 줄 수 변화 감시(새 메시지 신호), 카톡 창 숨기기·꺼내기, 닫힌 메인 창 다시 띄우기 |
+| `helpers/igd.mjs` | 인스타 상주 도우미: 로그인한 InstagramClient로 받은편지함·읽기·보내기(JSON 한 줄)와 실시간 새 메시지 |
+| `helpers/igmedia.mjs` | 인스타 DM 사진·동영상 전송(실험 기능, 기본 꺼짐) |
+| `patches/openkakao-cli/` | openkakao-cli v1.19.4에 거는 패치: 영어 카톡 UI, 카톡 26.5 전송 버튼, 파일 이름 읽기, 영어 검색 버튼, 메뉴 없이 Return으로 방 열기, `ax-chats --limit` |
+| `scripts/install.sh` | 설치 스크립트 초안(공개 전 마무리 예정) |
+| `tests/ui/*.mjs` | 헤드리스 Chrome으로 화면을 실제처럼 조작하는 시험 |
+| `docs/` | 구조(ARCHITECTURE.md), 개발·시험·주의점(DEVELOPMENT.md) |
+
+실행 중 데이터: `~/.cache/oh-my-message/`(token, settings.json, rooms.json, kakao-chat-ids.json, web.log, uploads/, park-windows, ax-busy). 설정 키: `theme`, `opacity`, `ig_media`, `profile_name`, `profile_plan`, `onboarded`, `hide_kakao`. 대화 내용은 디스크에 쓰지 않는다.
+
+## 개발 루프
+
+1. 서버는 `omm`, 화면은 `web/index.html`을 고친다.
+2. `./omm selftest`를 돌린다(화면 JS·`igd.mjs` 문법 검사 포함).
+3. 서버만 다시 띄운다: `pkill -TERM -f 'omm serve'` → 에이전트가 5초 안에 다시 띄움. 앱 창은 ⌘R.
+4. 화면 시험: `tests/ui/*.mjs`(DEVELOPMENT.md 참고). 실제 전송 시험은 **나와의 채팅**에서만.
+
+Swift를 고쳤을 때만 `APP_NAME=<이름> macos/build.sh`. 화면 앱은 언제든 다시 빌드해도 된다.
+
+## 꼭 지킬 것
+
+- **에이전트를 다시 빌드하면 권한이 풀린다**(ad-hoc 서명이 바뀜). 에이전트 소스는 꼭 필요할 때만 고치고, 고쳤다면 사용자에게 손쉬운 사용·전체 디스크 접근을 다시 켜야 한다고 먼저 알린다. 풀린 권한 정리: `tccutil reset Accessibility <번들 id>`.
+- **실행 파일을 제자리 덮어쓰지 않는다.** `~/.local/bin/openkakao-cli`를 `cp`로 덮으면 macOS가 서명 불일치로 매번 강제 종료(-9)한다. 새 파일로 복사한 뒤 `mv`.
+- **카톡 말풍선 내용을 덤프하지 않는다.** 나와의 채팅에도 비밀값이 있을 수 있다. 접근성 트리를 볼 때는 버튼·그룹 이름만.
+- 다른 사람이 있는 방으로 시험 전송하지 않는다(사용자가 방을 정해 준 경우만). 화면 작업과 스크린샷은 `./omm demo`(가짜 데이터)로 한다.
+- 카톡 영어 UI와 한국어 UI를 둘 다 지원한다(openkakao는 한국어 라벨, 영어 라벨은 패치). 사용자의 카톡 언어를 바꾸지 않는다.
+- 화면 문구는 영어 원문 + 한국어 사전(`web/index.html`의 `KO`, 디자인별 `THEMES_KO`). 새 문구를 넣으면 사전에도 넣는다. 디자인별 한국어는 실제 앱의 한국어 리소스 문구를 쓴다.
+- 인스타 사진·동영상은 비공식 업로드 흐름이라 계정 보안 확인 위험이 있다. 기본값은 꺼짐을 유지하고, 켤 때 위험 설명과 동의를 거친다.
+
+## 알려진 한계
+
+- 처음 여는 카톡 방은 약 4초(검색으로 찾아 엶). 열려 있는 방은 0.4초.
+- 받은 사진은 `Photo`로만 보임(카톡이 접근성 정보로 이미지 내용을 주지 않음). 파일은 이름까지 보임.
+- 카톡은 "모든 데스크톱에 표시"여야 방 열기·사진 전송이 데스크톱과 무관하게 된다(설정 패널에서 한 번에 지정).
+- 카톡 창 숨기기(기본 켜짐, `park-windows` 파일): 카톡 창은 화면 오른쪽 아래 밖에 두고, 사용자가 카톡으로 가면 꺼내고 oh-my-message로 돌아오면 숨긴다(`kakao-axwatch`). 숨긴 채로 읽고 보낸다. 카톡 조작 중엔 `ax-busy` 파일을 둬서 도우미가 창을 꺼내지 않게 한다.
+- 카톡 접근성 감시는 채팅창의 대화 목록에만 건다. 앱 전체에 값 변경·요소 생성 알림을 걸면 움직이는 이모티콘 하나로 카톡 응답이 10배 넘게 느려진다(DEVELOPMENT.md).
+- 전체 화면 데스크톱(다른 앱 포함)에는 카톡 창이 없어 카톡 기능이 멈춘다. 화면 앱은 전체 화면을 막아 두었다.
+- 같은 이름 방은 방 목록 순서(`pick`)로 구분한다. 목록 순서가 바뀐 직후엔 다른 쪽 방이 열릴 수 있지만, 보내기는 늘 화면에 보이는 그 창으로 간다.
+- 처음 여는 카톡 방은 새 창이 0.15초쯤 보인다(카톡이 새 창을 화면 안·맨 앞에 띄움). 한 번 연 방은 다시 안 보인다.

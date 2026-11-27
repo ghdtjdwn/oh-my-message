@@ -1,0 +1,124 @@
+From 878dacaa04e25425361171ae5e2dabcaf6bc33fd Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 16:25:44 +0900
+Subject: [PATCH] Open chat-list rows with Return instead of the context menu
+
+The context menu is drawn on screen even when KakaoTalk's windows are
+moved off-screen. Select the exact row, make the chat list KakaoTalk's
+focused element, and post Return to KakaoTalk's pid; fall back to the
+context menu when no window opens within 1.5 s.
+---
+ src/ax_send.rs | 89 +++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 85 insertions(+), 4 deletions(-)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index ec22941..902032e 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -4247,11 +4247,20 @@ function run(argv) {
+                 open_list_row(app, &main_window, &table.element, &row, focus)?;
+             }
+         } else {
+-            // The row's context menu offers 채팅방 열기, which KakaoTalk 26.9
+-            // performs without activating (measured). Nothing is raised; if
+-            // KakaoTalk comes forward anyway, the guard hands focus back.
++            // Return on the exact selected row first: unlike the context menu
++            // it draws nothing on screen, so it also stays invisible when
++            // KakaoTalk's windows are moved off-screen. The row's context menu
++            // (채팅방 열기, which KakaoTalk 26.9 performs without activating)
++            // is the fallback. Nothing is raised; if KakaoTalk comes forward
++            // anyway, the guard hands focus back.
+             focus.watch();
+-            open_row_via_context_menu(app, &row)?;
++            if open_row_via_return(app, &main_window, &table.element, &row)
++                && wait_for_chat_window(app, chat_display_name, RETURN_OPEN_WAIT)
++            {
++                trace(started, "chat opened with Return on the selected row");
++            } else {
++                open_row_via_context_menu(app, &row)?;
++            }
+         }
+ 
+         let deadline = Instant::now() + OPEN_CHAT_TIMEOUT;
+@@ -4506,6 +4515,78 @@ end run
+         }
+     }
+ 
++    /// How long Return on a selected chat-list row may take to open its window
++    /// before the context menu is used instead (measured: about 100 ms).
++    const RETURN_OPEN_WAIT: Duration = Duration::from_millis(1500);
++
++    fn wait_for_chat_window(app: &AXUIElement, chat_display_name: &str, wait: Duration) -> bool {
++        let deadline = Instant::now() + wait;
++        loop {
++            if matches!(find_chat_window(app, chat_display_name), Ok(Some(_))) {
++                return true;
++            }
++            if Instant::now() >= deadline {
++                return false;
++            }
++            sleep(Duration::from_millis(50));
++        }
++    }
++
++    /// Open the exact row with Return in the chat list, without a context
++    /// menu. Return goes to KakaoTalk's pid only after the exact row is the
++    /// table's only selection and the table is KakaoTalk's focused element,
++    /// so it cannot land in a composer. `false` means nothing was posted.
++    fn open_row_via_return(
++        app: &AXUIElement,
++        main_window: &AXUIElement,
++        table: &AXUIElement,
++        row: &AXUIElement,
++    ) -> bool {
++        let Some(pid) = app_pid(app) else {
++            return false;
++        };
++        let selected_rows_attr: AXAttribute<CFType> =
++            AXAttribute::new(&CFString::new("AXSelectedRows"));
++        let one_row = CFArray::from_CFTypes(std::slice::from_ref(row));
++        if table
++            .set_attribute(&selected_rows_attr, one_row.as_CFType())
++            .is_err()
++        {
++            return false;
++        }
++        let selected_exactly_once = table
++            .attribute(&selected_rows_attr)
++            .ok()
++            .and_then(|value| value.downcast::<CFArray<*const std::ffi::c_void>>())
++            .is_some_and(|rows| {
++                rows.len() == 1
++                    && rows
++                        .get(0)
++                        .is_some_and(|selected| unsafe { CFEqual(*selected, row.as_CFTypeRef()) != 0 })
++            });
++        if !selected_exactly_once {
++            return false;
++        }
++        let main_attr: AXAttribute<CFType> = AXAttribute::new(&CFString::new("AXMain"));
++        let focused_attr: AXAttribute<CFType> = AXAttribute::new(&CFString::new("AXFocused"));
++        let _ = main_window.set_attribute(&main_attr, CFBoolean::true_value().as_CFType());
++        let _ = table.set_attribute(&focused_attr, CFBoolean::true_value().as_CFType());
++        let deadline = Instant::now() + COMPOSER_VERIFY_TIMEOUT;
++        loop {
++            let focused = attr_as_element(app, "AXFocusedUIElement").is_some_and(|element| unsafe {
++                CFEqual(element.as_CFTypeRef(), table.as_CFTypeRef()) != 0
++            });
++            if focused {
++                break;
++            }
++            if Instant::now() >= deadline {
++                return false;
++            }
++            sleep(COMPOSER_VERIFY_POLL_INTERVAL);
++        }
++        press_return(pid).is_ok()
++    }
++
+     /// Open a chat-list row from its context menu (`채팅방 열기`). Never falls
+     /// through to keys or clicks: a missing menu or item is reported, and a
+     /// found menu is always closed with `AXCancel` unless its item was pressed.
+-- 
+2.54.0
+

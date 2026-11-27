@@ -1,0 +1,97 @@
+From 52680149c600b1d85c49104c7e7fc1df9da5b132 Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 14:00:51 +0900
+Subject: [PATCH 2/3] ax-read: report a file bubble's file name
+
+---
+ src/ax_send.rs          | 35 +++++++++++++++++++++++++++++++++++
+ src/commands/ax_read.rs |  1 +
+ 2 files changed, 36 insertions(+)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index 20d100c..26f3c46 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -53,6 +53,24 @@ pub struct AxMessage {
+     pub sender: Option<String>,
+     pub text: String,
+     pub outgoing: bool,
++    /// A file bubble's file name, when the row shows one.
++    pub file_name: Option<String>,
++}
++
++/// The file name among a file row's texts: the one ending in an extension,
++/// not its size (`3 KB`, `Size: 30.0MB`, `용량: …`) or validity line.
++#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
++fn pick_file_name<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
++    texts.into_iter().map(str::trim).find_map(|text| {
++        let lower = text.to_lowercase();
++        let meta = ["size", "용량", "valid", "유효", "expir", "만료"].iter().any(|m| lower.starts_with(m));
++        let (stem, ext) = text.rsplit_once('.')?;
++        let ext_ok = (1..=6).contains(&ext.len())
++            && ext.chars().all(|c| c.is_ascii_alphanumeric())
++            && ext.chars().any(|c| c.is_ascii_alphabetic())
++            && !matches!(ext.to_ascii_uppercase().as_str(), "KB" | "MB" | "GB" | "B");
++        (!meta && !stem.trim().is_empty() && ext_ok).then(|| text.to_string())
++    })
+ }
+ 
+ /// What `ax-read` sees of a chat: its member count (a group chat's
+@@ -1732,6 +1750,14 @@ mod policy_tests {
+         }
+     }
+ 
++    #[test]
++    fn file_name_is_the_text_with_an_extension() {
++        assert_eq!(pick_file_name(["3 KB", "보고서 최종.pdf"]), Some("보고서 최종.pdf".into()));
++        assert_eq!(pick_file_name(["Size: 30.0MB", "Valid until: 2026.12.27", "a.zip"]), Some("a.zip".into()));
++        assert_eq!(pick_file_name(["용량: 3.5MB", "2026.12.27"]), None);
++        assert_eq!(pick_file_name(["image (2).png"]), Some("image (2).png".into()));
++    }
++
+     #[test]
+     fn preview_send_button_falls_back_to_the_lone_untitled_button() {
+         let sheet = |title: &str, is_cancel: bool| SheetButton {
+@@ -2236,6 +2262,7 @@ mod match_tests {
+             sender: sender.map(str::to_string),
+             text: text.to_string(),
+             outgoing,
++            file_name: None,
+         };
+         let mut messages = vec![
+             msg(None, false, None, "윗 줄에서 이어짐"),
+@@ -5325,11 +5352,19 @@ end run
+                     .filter(|t| t.help.is_some())
+             })
+             .and_then(stamp);
++        let file_name = (text == super::FILE_BUBBLE_PLACEHOLDER)
++            .then(|| {
++                let mut texts = Vec::new();
++                row.find_all("AXStaticText", &mut texts);
++                super::pick_file_name(texts.iter().filter_map(|t| t.value.as_deref()))
++            })
++            .flatten();
+         AxMessage {
+             time,
+             sender: (!outgoing).then(|| sender_label(row)).flatten(),
+             text,
+             outgoing,
++            file_name,
+         }
+     }
+ 
+diff --git a/src/commands/ax_read.rs b/src/commands/ax_read.rs
+index c7a678f..667dd11 100644
+--- a/src/commands/ax_read.rs
++++ b/src/commands/ax_read.rs
+@@ -33,6 +33,7 @@ pub fn cmd_ax_read(opts: AxReadOptions) -> Result<()> {
+                     "outgoing": m.outgoing,
+                     "text": bare.unwrap_or(&m.text),
+                     "via_openkakao": bare.is_some(),
++                    "file_name": m.file_name,
+                 })
+             })
+             .collect();
+-- 
+2.54.0
+

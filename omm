@@ -1,0 +1,1596 @@
+#!/usr/bin/env python3
+"""oh-my-message (omm): 카톡·인스타 DM을 Claude 앱 모양 창, 서버 로그, 파이썬 REPL 모양으로 쓰는 macOS 도구.
+
+  omm           tmux 세션 'dev' 열기 (위: 수신 로그, 아래: 입력 REPL, 창 2: discordo)
+  omm tail      수신 로그만
+  omm repl      입력 REPL만
+  omm web       Claude 앱 모양 창 열기 (서버는 백그라운드, 끄기: pkill -TERM -f 'omm serve')
+  omm serve     웹 서버만 (macOS 앱이 이걸 띄움)
+  omm selftest  내부 로직 점검
+
+카톡: openkakao-cli (로그인된 공식 Mac 앱을 손쉬운 사용으로 조종, 수신은 알림 센터 DB)
+인스타: instagram-cli (비공식, 먼저 `instagram-cli auth login --username`)
+"""
+import ctypes
+import html
+import json
+from collections import Counter
+import os
+import queue
+import random
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import zipfile
+import sys
+import threading
+import time
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import plistlib
+from urllib.parse import parse_qs, urlparse
+
+HERE = Path(os.path.realpath(__file__)).parent  # 저장소 폴더: helpers/가 여기 있음
+# 토큰·설정·방 목록 캐시·업로드 임시 파일. OMM_DATA로 바꿀 수 있음(데모 모드는 임시 폴더를 씀)
+DATA = Path(os.environ["OMM_DATA"]) if os.environ.get("OMM_DATA") else Path.home() / ".cache/oh-my-message"
+STATE = DATA / "last.json"
+# 인스타 받은 편지함은 실시간 이벤트가 오면 바로, 아니면 30초마다 확인(요청을 줄여 계정 제한 위험을 낮춤)
+IG_POLL_SEC = 30
+WEB_PORT = 8765
+PID = random.randint(20000, 60000)
+CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # 상대가 보낸 터미널 escape 제거
+LOCK = threading.Lock()
+AX = threading.Lock()  # 카톡 화면 조작(목록 훑기·읽기·보내기)이 동시에 돌면 서로 방해함
+
+
+def front_app():
+    """맨 앞 앱의 번들 id."""
+    asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
+    r = subprocess.run(["lsappinfo", "info", "-only", "bundleid", asn], capture_output=True, text=True) if asn else None
+    m = re.search(r'bundleID="([^"]+)"', r.stdout if r else "")
+    return m.group(1) if m else None
+
+
+BUSY_FLAG = DATA / "ax-busy"
+
+
+class KakaoBusy:
+    """카톡 조작 구간: 작업 중 표시(도우미가 이때 카톡이 앞에 와도 창을 꺼내지 않음),
+    끝났는데 카톡이 앞에 남아 있으면 원래 앞에 있던 앱으로 되돌림."""
+    def __init__(self, wait=True):
+        self.wait = wait
+
+    def __enter__(self):
+        if not AX.acquire(blocking=self.wait):
+            return False
+        DATA.mkdir(parents=True, exist_ok=True)
+        self.token = str(time.time_ns())
+        BUSY_FLAG.write_text(self.token)
+        self.front = front_app()
+        if PARK_FLAG.exists():  # 숨기기 중: 사용자가 닫은 메인 창은 다시 띄워 숨겨 둠(방 목록·방 열기에 필요)
+            kakao_windows("show-main")
+        return True
+
+    def __exit__(self, *exc):
+        try:
+            if self.front and self.front != "com.kakao.KakaoTalkMac" and front_app() == "com.kakao.KakaoTalkMac":
+                subprocess.run(["open", "-b", self.front])
+        finally:
+            # 조작이 끝난 직후에도 카톡이 잠깐 앞에 남을 수 있어서 표시를 1.5초 더 둠(그사이 새 조작이 시작됐으면 그대로 둠)
+            token = self.token
+
+            def clear():
+                try:
+                    if BUSY_FLAG.read_text() == token:
+                        BUSY_FLAG.unlink()
+                except OSError:
+                    pass
+            threading.Timer(1.5, clear).start()
+            AX.release()
+        return False
+
+
+DUP_OPEN = {}  # 같은 이름 방: 지금 열어 둔 카톡 창이 그중 몇 번째 방인지(이름 → 방 목록 위에서부터 N번째)
+
+
+def empty_chat(room, err):
+    """ax-read가 '보이는 메시지가 없음'으로 실패했지만 창은 열린 경우 = 아직 대화가 없는 방."""
+    return bool(err) and "no visible messages" in err and AXWATCH.exists() and \
+        subprocess.run([str(AXWATCH), "has", room], capture_output=True, timeout=10).returncode == 0
+
+
+def same_name_refused(err):
+    """openkakao가 같은 이름 방·창을 구분하지 못해 멈춘 오류(아무것도 보내지 않은 상태)."""
+    return bool(err) and "chat name '" in err and " matches " in err
+
+
+def kakao_open_pick(room, pick):
+    """같은 이름 방은 창 제목으로 구분할 수 없어서, 고른 방의 창 하나만 열려 있게 맞춤:
+    같은 이름 창을 닫고 --pick N으로 열어(읽기만이라 인증 없음) 기억. 그 뒤 읽기·보내기는 열린 그 창을 씀."""
+    if not pick or DUP_OPEN.get(room) == pick:
+        return None
+    DUP_OPEN.pop(room, None)
+    if room != "KakaoTalk":  # 메인 창 제목
+        kakao_windows("close", room)
+    _, err = run_json([OKC, "ax-read", "-n", "1", "--open-if-needed", "--pick", str(pick), "--json", "--", room])
+    if empty_chat(room, err):
+        err = None
+    if not err:
+        DUP_OPEN[room] = pick
+    return err
+
+
+def kakao_run(room, pick, cmd, timeout=90):
+    """카톡 명령 실행(카톡 조작 구간 안에서). 같은 이름 방이면 고른 방 창부터 맞추고,
+    사용자가 카톡에서 같은 이름 창을 바꿔 열어 거절되면(보낸 것 없음) 한 번 다시 맞춰 시도."""
+    with KakaoBusy():
+        for attempt in (1, 2):
+            err = kakao_open_pick(room, pick)
+            if not err:
+                data, err = run_json(cmd, timeout=timeout)
+            if attempt == 2 or not err:
+                break
+            if "main chat-list window is minimized" in err and PARK_FLAG.exists():
+                kakao_windows("park")  # 숨긴 상태에선 최소화를 풀고 다시 화면 밖에 둠(보이지 않음)
+            elif pick and same_name_refused(err):
+                DUP_OPEN.pop(room, None)
+            else:
+                break
+    return (None, err) if err else (data, None)
+
+
+ROOMS_CACHE = DATA / "rooms.json"
+KAKAO_IDS = DATA / "kakao-chat-ids.json"  # 카톡 알림의 방 번호 → 방 이름(비밀 아님)
+
+
+def load_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, obj):
+    DATA.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False))
+    tmp.replace(path)
+UPLOADS = DATA / "uploads"
+# 영어 카톡·26.5 전송을 고친 openkakao 빌드(~/opensource/openkakao-english)를 brew 버전보다 먼저 씀
+_LOCAL_OKC = Path.home() / ".local/bin/openkakao-cli"
+OKC = str(_LOCAL_OKC) if _LOCAL_OKC.exists() else "openkakao-cli"
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp"}
+MAX_UPLOAD = 300 * 1024 * 1024  # openkakao local-send-file 상한
+RECENT_FILES = {}  # 카톡으로 보낸 파일 이름 -> 시각
+REFUSED_EXT = DATA / "refused-ext.json"  # 카톡 파일 창이 받지 않은 확장자
+DIM, GRN, YEL, MAG, CYA, RST = "\033[2m", "\033[32m", "\033[33m", "\033[35m", "\033[36m", "\033[0m"
+
+
+def clean(s):
+    return CTRL.sub("", str(s or "")).replace("\n", " ↵ ")
+
+
+CHILDREN = []  # notif-watch 등 자식 프로세스: 서버가 끝날 때 같이 끝냄
+
+
+def stop_children(*_):
+    for c in CHILDREN:
+        if c.poll() is None:
+            c.terminate()
+    os._exit(0)
+
+
+def save_last(p, room, title=None):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps({"p": p, "room": room, "title": title or room}, ensure_ascii=False))
+
+
+def load_last():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def run_json(cmd, timeout=90):
+    """(data, err). openkakao 오류는 {"error": {...}}, instagram-cli는 {"ok": bool, ...}."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        return None, lines[-1] if lines else f"exit {r.returncode}"
+    if isinstance(out, dict):
+        if out.get("ok") is False or ("error" in out and "ok" not in out):
+            e = out.get("error")
+            if isinstance(e, dict):
+                return None, " / ".join(str(e[k]) for k in ("message", "fix") if e.get(k))
+            return None, str(e)
+        if out.get("ok") is True:
+            return out.get("data"), None
+    return out, None
+
+
+def ig(*args, timeout=60):
+    return run_json(["instagram-cli", *args, "-o", "json"], timeout)
+
+
+# ---------------------------------------------------------------- 메신저 공통
+
+def kakao_hint(err):
+    """새 채팅창 열기는 카톡 메인 창이 지금 보는 데스크톱에 있어야 됨 (openkakao-cli 제약)."""
+    m = re.search(r"chat name '(.+?)' matches (\d+) chats", err or "")
+    if m:
+        return (f"KakaoTalk has {m.group(2)} chats named “{m.group(1)}”, so it can't tell which one to open. "
+                "Rename one of them in KakaoTalk (Chatroom Settings → Name, only you see it), then reopen it here.")
+    if err and ("another desktop" in err or "other Space" in err or "chat_window_on_other_space" in err):
+        return "Photos and files need the KakaoTalk chat window on the current desktop. Turn on \"KakaoTalk on all desktops\" in Settings, or close that chat window and send again."
+    if err and "main chat-list window is minimized" in err:
+        return "KakaoTalk's main window is minimized. Click KakaoTalk in the Dock to bring it back, then try again."
+    if err and "Accessibility permission is not granted" in err:
+        return "Accessibility permission is missing. Open Settings (top right) → Connections → Accessibility."
+    if err and ("context menu" in err or "main chat-list window" in err or "expected menu" in err):
+        return ("Could not open this chat: KakaoTalk can only open new chats while its main window is on the current desktop. "
+                "Turn on \"KakaoTalk on all desktops\" in Settings, or open this chat once in KakaoTalk and keep it open.")
+    return err
+
+
+def ensure_allowed(room):
+    """처음 보내는 카톡 방을 openkakao 허용 목록에 넣음. 이 앱에서 그 방에 직접 보낸 것이 사용자의 승인."""
+    try:
+        cfg = (Path.home() / ".config/openkakao/config.toml").read_text()
+    except OSError:
+        cfg = ""
+    if json.dumps(room, ensure_ascii=False) in cfg:
+        return None
+    with KakaoBusy():
+        return allow(room)
+
+
+def unique_name(name):
+    """shortcut: 같은 이름 파일을 10분 안에 다시 보내면 카톡(26.5) 파일 선택 창이 지워진 예전 항목을 보여 줘
+    선택이 안 되고, 다운로드 폴더에 같은 이름이 있으면 openkakao가 거부함 → 'a (2).png'로 바꿔 보냄."""
+    now = time.time()
+    for k in [k for k, t in RECENT_FILES.items() if now - t > 600]:
+        del RECENT_FILES[k]
+    stem, ext = os.path.splitext(name)
+    cand, n = name, 2
+    while cand in RECENT_FILES or (Path.home() / "Downloads" / cand).exists():
+        cand, n = f"{stem} ({n}){ext}", n + 1
+    RECENT_FILES[cand] = now
+    return cand
+
+
+def zipped(path):
+    z = path.with_name(unique_name(path.name + ".zip"))
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(path, path.name)
+    return z
+
+
+def kakao_send_file(room, path, pick=None):
+    """사진은 사진으로, 나머지(동영상 포함)는 파일로. 카톡이 받지 않는 형식(.bin 등)은 zip으로 묶어 보냄."""
+    err = ensure_allowed(room)
+    if err:
+        return kakao_hint(err)
+    try:
+        refused = set(json.loads(REFUSED_EXT.read_text()))
+    except (OSError, ValueError):
+        refused = set()
+    ext = path.suffix.lower()
+    if ext in refused:
+        path = zipped(path)
+    for attempt in (1, 2):
+        photo = path.suffix.lower() in IMAGE_EXT and path.stat().st_size <= 50 * 1024 * 1024
+        _, err = kakao_run(room, pick, [OKC, "local-send-photo" if photo else "local-send-file", "-y",
+                                        "--open-if-needed", "--json", "--", room, str(path)], timeout=900)
+        if attempt == 1 and err and "greys out file types" in err and path.suffix.lower() != ".zip":
+            refused.add(ext)
+            REFUSED_EXT.write_text(json.dumps(sorted(refused)))
+            path = zipped(path)
+            continue
+        break
+    if not err:
+        save_last("k", room)
+    return kakao_hint(err)
+
+
+SETTINGS_FILE = DATA / "settings.json"
+IGMEDIA = HERE / "helpers/igmedia.mjs"
+
+
+def setting(name, default=False):
+    try:
+        return json.loads(SETTINGS_FILE.read_text()).get(name, default)
+    except (OSError, ValueError):
+        return default
+
+
+def set_setting(name, value):
+    try:
+        data = json.loads(SETTINGS_FILE.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data[name] = value
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(data))
+
+
+def all_settings():
+    name, plan = profile()
+    return {"ig_media": bool(setting("ig_media")), "hide_kakao": bool(setting("hide_kakao", True)),
+            "theme": setting("theme", "code"), "opacity": setting("opacity", 100),
+            "profile_name": name, "profile_plan": plan, "onboarded": bool(setting("onboarded")),
+            "tutorial_done": bool(setting("tutorial_done")), "lang": setting("lang", "auto")}
+
+
+def profile():
+    """사이드바 아래 이름·요금제 표시. 설정(profile_name, profile_plan)이 없으면 macOS 사용자 이름."""
+    name = setting("profile_name", "") or subprocess.run(["id", "-F"], capture_output=True, text=True).stdout.strip() or "You"
+    return name, setting("profile_plan", "Pro")
+
+
+def migrate_state():
+    """예전 데이터 폴더(~/.cache/devlog)가 있으면 옮김."""
+    old = Path.home() / ".cache/devlog"
+    if old.is_dir() and not DATA.exists():
+        old.rename(DATA)
+
+
+def video_info(path):
+    """(가로, 세로, 길이초, h264 여부). ffprobe가 없으면 기본값."""
+    if not shutil.which("ffprobe"):
+        return 720, 1280, 1.0, path.suffix.lower() == ".mp4"
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                        "stream=codec_name,width,height:format=duration", "-of", "json", str(path)],
+                       capture_output=True, text=True)
+    try:
+        d = json.loads(r.stdout)
+        v = d["streams"][0]
+        return int(v["width"]), int(v["height"]), float(d["format"].get("duration") or 1), v["codec_name"] == "h264"
+    except (ValueError, KeyError, IndexError):
+        return 720, 1280, 1.0, False
+
+
+def ig_send_file(thread, path, title=None):
+    """인스타 DM 사진·동영상(실험 기능). instagram-cli의 업로드 주소는 인스타가 폐기해 igmedia.mjs의 새 흐름을 씀."""
+    ext = path.suffix.lower()
+    if ext not in IMAGE_EXT | VIDEO_EXT:
+        return "Instagram DMs accept photos and videos only."
+    if not setting("ig_media"):
+        return "Instagram photo and video sending is an experimental feature and is off. Turn it on in Settings (top right) after reading the risks."
+    node, dist = ig_node()
+    user = ig_account() if node else None
+    if not (user and IGMEDIA.exists()):
+        return "Log in to Instagram first: Settings (top right) → Connections → Instagram."
+    if ext in IMAGE_EXT:  # 새 흐름은 JPEG만 받음
+        out = path.with_name(path.stem + "-ig.jpg")
+        r = subprocess.run(["sips", "-s", "format", "jpeg", "-Z", "1080", str(path), "--out", str(out)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return "Could not convert the photo to JPEG."
+        args = [str(out), "photo"]
+    else:  # H.264 mp4만 받음
+        w, h, dur, h264 = video_info(path)
+        if not (h264 and ext == ".mp4"):
+            if not shutil.which("ffmpeg"):
+                return "This video must be converted to H.264 mp4, which needs ffmpeg (brew install ffmpeg)."
+            out = path.with_name(path.stem + "-ig.mp4")
+            r = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(path), "-c:v", "libx264", "-pix_fmt",
+                                "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(out)], capture_output=True, text=True)
+            if r.returncode != 0:
+                return "Could not convert the video to H.264 mp4."
+            path = out
+        args = [str(path), "video", str(w), str(h), str(dur)]
+    data, err = run_json([node, str(IGMEDIA), str(dist), user, thread, *args], timeout=900)
+    if not err:
+        save_last("i", thread, title)
+    return err
+
+
+def kakao_send(room, text, pick=None):
+    err = ensure_allowed(room)
+    if err:
+        return kakao_hint(err)
+    _, err = kakao_run(room, pick, [OKC, "local-send", "-y", "--no-prefix", "--open-if-needed",
+                                    "--json", "--", room, text])
+    if not err:
+        save_last("k", room)
+    return kakao_hint(err)
+
+
+def ig_send(thread, text, title=None):
+    _, err = ig("send", thread, f"--text={text}")
+    if not err:
+        save_last("i", thread, title)
+    return err
+
+
+def hhmm(iso):
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone().strftime("%H:%M")
+    except ValueError:
+        return str(iso)
+
+
+def kakao_history(room, n=15, pick=None):
+    """(메시지 목록, err). 창이 닫힌 방은 열면서 읽음 처리됨. pick: 같은 이름 방 중 위에서부터 몇 번째."""
+    data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room])
+    if empty_chat(room, err):
+        return [], None
+    if err:
+        return None, kakao_hint(err)
+    return [{"t": m.get("time"), "from": m.get("sender"), "me": bool(m.get("outgoing")), "msg": m.get("text"),
+             "file": m.get("file_name")} for m in data.get("messages") or []], None
+
+
+def ig_history(thread, n=15):
+    data, err = ig("read", thread, "--limit", str(n))
+    if err:
+        return None, err
+    # instagram-cli가 주는 순서를 믿지 않고 시각으로 정렬(오래된 것 → 최신)
+    msgs = sorted(data.get("messages") or [], key=lambda m: str(m.get("timestamp") or ""))
+    return [{"t": hhmm(m.get("timestamp")), "from": m.get("username"), "me": bool(m.get("isOutgoing")),
+             "msg": m.get("text") or f"[{m.get('itemType')}]"} for m in msgs], None
+
+
+def kakao_tail(emit):
+    """카톡 알림(알림 센터 DB)마다 emit({"chat_id", "title", "text"}). title은 1:1이면 방 이름, 단톡방이면 보낸 사람."""
+    lg = "c.d.gateway.KakaoEventConsumer"
+    if not shutil.which(OKC):
+        return log("WARN", "consumer-k-1", lg, "openkakao-cli not found, consumer disabled")
+    while True:
+        p = subprocess.Popen([OKC, "--json", "notif-watch", "--interval", "1"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        CHILDREN[:] = [c for c in CHILDREN if c.poll() is None] + [p]
+        for line in p.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("event_type") != "notif_message":
+                continue
+            emit({"chat_id": ev.get("chat_id"), "title": ev.get("chat_name", ""),
+                  "text": ev.get("message") or ("[media]" if ev.get("attachment") else "")})
+        p.wait()
+        log("WARN", "consumer-k-1", lg, f"stream closed (exit {p.returncode}), reconnecting in 10s")
+        time.sleep(10)
+
+
+AXWATCH = HERE / "helpers/kakao-axwatch/kakao-axwatch"  # 카톡 창 변경 이벤트(AXObserver) 감시 도구
+
+
+def kakao_changes(publish_change):
+    """열린 카톡 채팅창에 변화가 생기면(새 메시지 등) 그 방 이름을 알림. 폴링 없이 바로 다시 읽게 하는 신호."""
+    if not AXWATCH.exists():
+        return
+    while True:
+        p = subprocess.Popen([str(AXWATCH)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        CHILDREN[:] = [c for c in CHILDREN if c.poll() is None] + [p]
+        for line in p.stdout:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) == 3 and parts[0] == "change" and parts[2] != "KakaoTalk":  # 메인 창(방 목록)은 제외
+                if parts[1] == "AXWindowCreated" and not AX.locked():  # 이 앱이 아니라 사용자가 연 창
+                    DUP_OPEN.pop(parts[2], None)
+                publish_change("k", parts[2])
+        p.wait()
+        time.sleep(5)  # 카톡 재시작 등으로 끝나면 다시 띄움
+
+
+IG_WAKE = threading.Event()  # 터미널 모드(omm tail): 받은 편지함 확인을 바로 하게 함
+IGD_JS = HERE / "helpers/igd.mjs"  # 인스타 상주 도우미
+
+
+def ig_node():
+    """(instagram-cli를 돌리는 node, instagram-cli dist 폴더). 설치 안 됐으면 (None, None)."""
+    exe = shutil.which("instagram-cli")
+    if not exe:
+        return None, None
+    cli = Path(os.path.realpath(exe))
+    with cli.open() as f:
+        first = f.readline()
+    return (first[2:].strip() if first.startswith("#!") else "node"), cli.parent
+
+
+class Instagram:
+    """화면 앱의 인스타 연결. 로그인돼 있으면 상주 도우미(igd.mjs)를 띄워 두고 요청은 id로 응답과 짝지음.
+    받은편지함은 메모리에 두고(방 목록은 바로 응답) 새 메시지 이벤트·1분마다 새로 받음. 끊기면 다시 띄움."""
+
+    def __init__(self):
+        self.proc = None
+        self.ready = threading.Event()   # 로그인돼 요청을 받을 수 있음
+        self.relogin = threading.Event()  # 로그인·로그아웃 직후 바로 다시 확인
+        self.inbox_due = threading.Event()  # 받은편지함을 곧 새로 받음
+        self.write_lock = threading.Lock()
+        self.pending, self.ids = {}, iter(range(1, 1 << 62))
+        self.inbox, self.error = [], None
+        self.on_message = lambda thread, msg: None  # 새 메시지(thread, {id, ts, me, from, msg})
+        self.on_inbox = lambda: None  # 받은편지함이 바뀜
+
+    def start(self):
+        for f in (self._run, self._inbox_loop):
+            threading.Thread(target=f, daemon=True).start()
+
+    def stop(self):
+        """로그아웃: 도우미를 끄고 목록을 비움."""
+        self.inbox = []
+        if self.proc:
+            self.proc.terminate()
+
+    def _run(self):
+        while True:
+            node, dist = ig_node()
+            user = ig_account() if node and IGD_JS.exists() else None
+            if not user:
+                self.relogin.wait(60)
+                self.relogin.clear()
+                continue
+            self.error = None
+            p = self.proc = subprocess.Popen([node, str(IGD_JS), str(dist), user], stdin=subprocess.PIPE,
+                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            CHILDREN[:] = [c for c in CHILDREN if c.poll() is None] + [p]
+            for line in p.stdout:
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                if "id" in o:
+                    slot = self.pending.pop(o["id"], None)
+                    if slot:
+                        slot["res"] = o
+                        slot["done"].set()
+                elif o.get("event") == "ready":
+                    if o.get("inbox") is not None:
+                        self.inbox = o["inbox"]
+                        self.on_inbox()
+                    self.ready.set()
+                elif o.get("event") == "message":
+                    self.on_message(o.get("thread"), o.get("msg") or {})
+                    self.inbox_due.set()
+                elif o.get("event") == "error":
+                    self.error = o.get("error")
+            p.wait()
+            self.ready.clear()
+            self.proc = None
+            for slot in list(self.pending.values()):
+                slot["res"] = {"error": "Instagram disconnected. Reconnecting…"}
+                slot["done"].set()
+            self.pending.clear()
+            if self.relogin.wait(10):  # 로그아웃 등으로 일부러 끈 경우는 바로 다시 확인
+                self.relogin.clear()
+
+    def _inbox_loop(self):
+        while True:
+            self.inbox_due.wait(60)
+            time.sleep(1)  # 이벤트가 몰려 오면 한 번에
+            self.inbox_due.clear()
+            if self.ready.is_set():
+                data, _ = self.call("inbox", timeout=30)
+                if data is not None and data != self.inbox:
+                    self.inbox = data
+                    self.on_inbox()
+
+    def call(self, op, timeout=60, **args):
+        """(data, err). 도우미가 뜨는 중이면 15초까지 기다림."""
+        if not self.ready.is_set() and not (self.proc and self.ready.wait(15)):
+            why = f" ({self.error})" if self.error else ""
+            return None, f"Instagram is not connected{why}. Log in from Settings (top right) → Connections."
+        i = next(self.ids)
+        slot = self.pending[i] = {"done": threading.Event()}
+        try:
+            with self.write_lock:
+                self.proc.stdin.write(json.dumps(dict(args, id=i, op=op), ensure_ascii=False) + "\n")
+                self.proc.stdin.flush()
+        except (OSError, AttributeError, ValueError):
+            self.pending.pop(i, None)
+            return None, "Instagram disconnected. Reconnecting…"
+        if not slot["done"].wait(timeout):
+            self.pending.pop(i, None)
+            return None, "Instagram did not answer in time."
+        r = slot["res"]
+        return (None, r["error"]) if r.get("error") else (r.get("data"), None)
+
+    def rooms(self):
+        return [{"p": "i", "room": t["id"], "title": t["title"], "group": t["group"], "unread": 1 if t["unread"] else 0}
+                for t in self.inbox]
+
+    def title(self, thread):
+        return next((t["title"] for t in self.inbox if t["id"] == thread), None)
+
+    def history(self, thread, n=20, seen=True):
+        data, err = self.call("read", thread=thread, limit=n, seen=seen)
+        if err:
+            return None, err
+        return [{"t": hhmm(m["ts"]), "from": m["from"], "me": m["me"], "msg": m["msg"]} for m in data], None
+
+    def send(self, thread, text):
+        _, err = self.call("send", thread=thread, text=text)
+        if not err:
+            save_last("i", thread, self.title(thread))
+        return err
+
+
+IG = Instagram()
+
+
+def ig_new(messages, prev):
+    """read 결과(최신순)에서 prev 이후 받은 메시지를 오래된 순으로. prev 모르면 최신 1개만."""
+    new = []
+    for m in messages:
+        if m.get("id") == prev:
+            break
+        if not m.get("isOutgoing"):
+            new.append(m)
+    if prev is None:
+        new = new[:1]
+    return new[::-1]
+
+
+def ig_tail(emit):
+    lg = "c.d.gateway.IgEventConsumer"
+    if not shutil.which("instagram-cli"):
+        return log("WARN", "consumer-i-1", lg, "instagram-cli not found, consumer disabled")
+    seen, first = {}, True
+    while True:
+        threads, err = ig("inbox", "--limit", "15")
+        if err:
+            if first:
+                return log("WARN", "consumer-i-1", lg,
+                           f"consumer disabled: {clean(err)} (instagram-cli auth login --username)")
+            log("WARN", "consumer-i-1", lg, f"poll failed: {clean(err)}")
+            time.sleep(IG_POLL_SEC * 3)
+            continue
+        for t in threads or []:
+            tid, mid = t.get("id"), (t.get("lastMessage") or {}).get("id")
+            prev = seen.get(tid)
+            seen[tid] = mid
+            if first or not mid or prev == mid:
+                continue
+            data, err = ig("read", tid, "--limit", "10")
+            if err or not isinstance(data, dict):
+                continue
+            newest_first = sorted(data.get("messages") or [], key=lambda m: str(m.get("timestamp") or ""), reverse=True)
+            for m in ig_new(newest_first, prev):
+                emit("i", tid, t.get("title"), m.get("username"), m.get("text") or f"[{m.get('itemType')}]")
+        first = False
+        IG_WAKE.wait(IG_POLL_SEC)
+        IG_WAKE.clear()
+
+
+# ---------------------------------------------------------------- tail
+
+def log(level, thread, logger, msg, dim=False):
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    thread = thread[-15:]
+    if dim:
+        line = f"{DIM}{ts} {level:>5} {PID} --- [{thread:>15}] {logger:<34} : {msg}{RST}"
+    else:
+        color = YEL if level == "WARN" else GRN
+        line = (f"{DIM}{ts}{RST} {color}{level:>5}{RST} {MAG}{PID}{RST} --- "
+                f"[{thread:>15}] {CYA}{logger:<34}{RST} : {msg}")
+    with LOCK:
+        print(line, flush=True)
+
+
+def log_emit(p, room, title, sender, text):
+    save_last(p, room, title)
+    if p == "k":
+        log("INFO", "consumer-k-1", "c.d.gateway.KakaoEventConsumer", f'room={clean(room)} payload="{clean(text)}"')
+    else:
+        log("INFO", "consumer-i-1", "c.d.gateway.IgEventConsumer",
+            f'room={clean(title)} from={clean(sender)} payload="{clean(text)}"')
+
+
+NOISE = [
+    ("DEBUG", "HikariPool-1 housekeeper", "com.zaxxer.hikari.pool.HikariPool",
+     lambda a: f"HikariPool-1 - Pool stats (total=10, active={a % 4}, idle={10 - a % 4}, waiting=0)"),
+    ("DEBUG", "http-nio-8080-exec-{n}", "o.s.web.servlet.DispatcherServlet",
+     lambda a: f"Completed 200 OK GET /api/v1/health ({a % 40 + 2} ms)"),
+    ("DEBUG", "scheduling-1", "c.d.scheduler.SyncJob",
+     lambda a: f"syncJob finished: {a % 120} records in {a % 900 + 40} ms"),
+    ("DEBUG", "kafka-coordinator", "o.a.k.c.c.internals.ConsumerCoordinator",
+     lambda a: f"Committed offset {a * 37} for partition events-{a % 6}"),
+]
+
+
+def noise():
+    while True:
+        time.sleep(random.uniform(15, 45))
+        level, thread, logger, msg = random.choice(NOISE)
+        a = random.randint(1, 9999)
+        log(level, thread.format(n=a % 10 + 1), logger, msg(a), dim=True)
+
+
+def tail():
+    log("INFO", "main", "c.d.gateway.GatewayApplication", "Starting GatewayApplication using Java 21.0.5")
+    log("INFO", "main", "o.s.b.w.embedded.tomcat.TomcatWebServer", "Tomcat started on port 8080 (http)")
+    log("INFO", "main", "c.d.gateway.GatewayApplication",
+        f"Started GatewayApplication in {random.uniform(2.5, 4.5):.3f} seconds")
+    kakao_log = lambda n: log_emit("k", n["title"], n["title"], "", n["text"])
+    for f, a in ((kakao_tail, (kakao_log,)), (ig_tail, (log_emit,)), (noise, ())):
+        threading.Thread(target=f, args=a, daemon=True).start()
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+
+
+# ---------------------------------------------------------------- repl
+
+HELP = """Help on module chat:
+
+    k 이름 내용        카톡 보내기
+    i 이름 내용        인스타 DM 보내기 (이름 = 인스타 username 또는 방 제목)
+    r 내용             마지막으로 오가던 방에 답장
+    kr 이름 / ir 이름  최근 메시지 보기 (kr은 그 방을 읽음 처리)
+    allow 이름         카톡 방 등록: 등록 안 한 방은 보낼 때마다 Touch ID
+    last               r이 보낼 방 보기
+    exit()             종료
+
+    이름에 공백이 있으면 따옴표: k "가족 단톡" 밥 먹자
+"""
+
+
+def split_name(s):
+    s = s.strip()
+    if s[:1] in ("'", '"'):
+        end = s.find(s[0], 1)
+        if end > 0:
+            return s[1:end], s[end + 1:].strip()
+    name, _, rest = s.partition(" ")
+    return name, rest.strip()
+
+
+def show(p, name):
+    msgs, err = (kakao_history if p == "k" else ig_history)(name)
+    if err:
+        return err
+    for m in msgs:
+        print({"t": m["t"], "from": "me" if m["me"] else m["from"], "msg": m["msg"]})
+    save_last(p, name)
+
+
+def allow(room):
+    r = subprocess.run([OKC, "init", "--yes", "--skill", "none", "--allow-chat", room],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        return lines[-1] if lines else f"exit {r.returncode}"
+
+
+def traceback(kind, msg):
+    print('Traceback (most recent call last):\n  File "<stdin>", line 1, in <module>')
+    print(f"{kind}: {clean(msg)}")
+
+
+def repl():
+    try:
+        import readline  # noqa: F401  화살표·히스토리
+    except ImportError:
+        pass
+    print(f"Python {sys.version} on {sys.platform}")
+    print('Type "help", "copyright", "credits" or "license" for more information.')
+    while True:
+        try:
+            line = input(">>> ").strip()
+        except EOFError:
+            print()
+            return
+        except KeyboardInterrupt:
+            print("\nKeyboardInterrupt")
+            continue
+        if not line:
+            continue
+        cmd, _, rest = line.partition(" ")
+        rest, err, target = rest.strip(), None, None
+        if cmd in ("exit()", "quit()", "exit", "quit"):
+            return
+        if cmd in ("help", "help()"):
+            print(HELP)
+        elif cmd == "last":
+            print(load_last())
+        elif cmd in ("k", "i"):
+            name, text = split_name(rest)
+            if not (name and text):
+                err = f"usage: {cmd} 이름 내용"
+            else:
+                err = (kakao_send if cmd == "k" else ig_send)(name, text)
+                target = f"{cmd}:{name}"
+        elif cmd == "r":
+            last = load_last()
+            if not last:
+                err = "아직 오간 방이 없음"
+            elif not rest:
+                err = "usage: r 내용"
+            elif last["p"] == "k":
+                err, target = kakao_send(last["room"], rest), f"k:{last['room']}"
+            else:
+                err, target = ig_send(last["room"], rest, last.get("title")), f"i:{last.get('title')}"
+        elif cmd in ("kr", "ir", "allow"):
+            name = rest.strip("'\"")
+            if not name:
+                err = f"usage: {cmd} 이름"
+            elif cmd == "allow":
+                err, target = allow(name), f"allow:{name}"
+            else:
+                err = show(cmd[0], name)
+        else:
+            traceback("NameError", f"name '{cmd}' is not defined")
+            continue
+        if err:
+            traceback("RuntimeError", err)
+        elif target:
+            print(f"{DIM}# ok -> {clean(target)}{RST}")
+
+
+# ---------------------------------------------------------------- web
+
+PARK_FLAG = DATA / "park-windows"  # 있으면 kakao-axwatch가 카톡 창을 화면 밖으로 옮김
+
+
+def kakao_windows(action, *args):
+    """park(화면 밖으로) / unpark(화면 안으로) / close <창 제목>."""
+    if AXWATCH.exists():
+        subprocess.run([str(AXWATCH), action, *args], capture_output=True, timeout=10)
+
+
+def apply_hide_kakao(on):
+    DATA.mkdir(parents=True, exist_ok=True)
+    if on:
+        PARK_FLAG.touch()
+    else:
+        PARK_FLAG.unlink(missing_ok=True)
+    kakao_windows("park" if on else "unpark")
+
+
+def kakao_room(c):
+    """ax-chats 한 줄 → 화면의 방."""
+    return {"p": "k", "room": c["name"], "title": c["name"], "members": c.get("members"),
+            "group": bool(c.get("members")), "unread": c.get("unread") or 0}
+
+
+def number_duplicates(rooms):
+    """같은 이름 카톡 방에 위에서부터 몇 번째인지(pick)와 구분되는 제목을 붙임(카톡처럼 단톡방은 인원 수)."""
+    count, nth = Counter(r["room"] for r in rooms), Counter()
+    for r in rooms:
+        r.pop("pick", None)
+        r["title"] = r["room"]
+        if count[r["room"]] > 1:
+            nth[r["room"]] += 1
+            r["pick"] = nth[r["room"]]
+            if r.get("members"):
+                r["title"] = f'{r["room"]} {r["members"]}'
+    titles = Counter(r["title"] for r in rooms if r.get("pick"))
+    for r in rooms:
+        if r.get("pick") and titles[r["title"]] > 1:
+            r["title"] = f'{r["title"]} ({r["pick"]})'
+    return rooms
+
+
+def kakao_rooms(wait=True):
+    """카톡 방 목록 전체(방 300여 개면 약 17초, 창은 숨긴 채로). wait=False면 다른 카톡 조작 중일 때 건너뜀."""
+    busy = KakaoBusy(wait)
+    if not busy.__enter__():
+        return [], "busy"
+    try:
+        data, err = run_json([OKC, "ax-chats", "--json"], timeout=120)
+    finally:
+        busy.__exit__()
+    if err:
+        return [], err
+    return number_duplicates([kakao_room(c) for c in data.get("chats") or []]), None
+
+
+def kakao_top(n=8, wait=True):
+    """방 목록 위쪽 n줄(최근 대화)만 읽음(1초 안팎). (ax-chats 줄 목록, err)"""
+    busy = KakaoBusy(wait)
+    if not busy.__enter__():
+        return [], "busy"
+    try:
+        data, err = run_json([OKC, "ax-chats", "--limit", str(n), "--json"], timeout=30)
+    finally:
+        busy.__exit__()
+    return ([] if err else data.get("chats") or []), err
+
+
+def merge_top(top, old):
+    """위쪽 몇 줄(최근)을 기존 목록 앞에 붙이고, 그 방들은 기존 자리에서 뺌(같은 이름 방은 인원 수가 같은 것부터)."""
+    rest, new = list(old), [kakao_room(c) for c in top]
+    for r in new:
+        same = [o for o in rest if o["room"] == r["room"]]
+        match = next((o for o in same if o.get("members") == r["members"]), same[0] if same else None)
+        if match:
+            rest.remove(match)
+    return number_duplicates(new + rest)
+
+
+def same_text(a, b):
+    """알림 문구와 방 목록 미리보기가 같은 메시지인지(긴 글은 한쪽이 잘려 있을 수 있음)."""
+    a, b = " ".join(str(a or "").split()), " ".join(str(b or "").split())
+    return bool(a) and (a == b or (min(len(a), len(b)) >= 8 and (a.startswith(b) or b.startswith(a))))
+
+
+def notified_row(top, title, text, before=()):
+    """알림이 온 방이 방 목록 위쪽 몇째 줄인지(모르면 None). 카톡 알림 제목은 1:1이면 방 이름, 단톡방이면 보낸 사람.
+    before: 알림 전 방 목록. 안 읽음 수가 늘어난 방은 알림 미리보기를 꺼 둔 경우·사진처럼 문구가 다른 경우의 근거."""
+    def was(c):  # 알림 전 그 방의 안 읽음 수(같은 이름이면 인원 수가 같은 방)
+        same = [r for r in before if r["room"] == c["name"]]
+        r = next((r for r in same if r.get("members") == c.get("members")), same[0] if same else None)
+        return r.get("unread") or 0 if r else 0
+    grew = [i for i, c in enumerate(top) if (c.get("unread") or 0) > was(c)] if before else []
+    rows = [i for i, c in enumerate(top) if same_text(c.get("preview"), text)]
+    if len(rows) > 1:  # 같은 문구가 여러 방에: 안 읽음이 는 방, 제목이 방 이름인 1:1 방, 단톡방 하나 순으로 좁힘
+        rows = [i for i in rows if i in grew] or \
+               [i for i in rows if top[i]["name"] == title and not top[i].get("members")] or \
+               [i for i in rows if top[i].get("members")]
+    if not rows:  # 문구로 못 찾음: 제목과 이름이 같은 1:1 방, 아니면 안 읽음이 는 방이 하나면 그 방
+        rows = [i for i, c in enumerate(top) if c["name"] == title and not c.get("members") and c.get("unread")] or grew
+    return rows[0] if len(rows) == 1 else None
+
+
+def resolve_notification(n, rooms, ids, read_top):
+    """카톡 알림 n({"chat_id", "title", "text"}) → (방 이름, pick, 단톡방인지, 새 방 목록, 기억할 방 번호).
+    아는 방 번호(이름이 하나뿐인 방)면 카톡을 건드리지 않고 그 방을 맨 위로. 아니면 read_top(8)으로 위쪽을 읽어 찾음.
+    못 찾으면 방 이름은 None(새 방 목록은 순서·안 읽음 수를 맞춘 것)."""
+    rid = str(n.get("chat_id") or "")
+    room = ids.get(rid)
+    if room and sum(r["room"] == room for r in rooms) == 1:
+        r = next(r for r in rooms if r["room"] == room)
+        moved = [dict(r, unread=(r.get("unread") or 0) + 1)] + [x for x in rooms if x is not r]
+        return room, None, bool(r.get("group")), moved, None
+    top = read_top(8)
+    if not top:
+        return None, None, False, None, None
+    merged = merge_top(top, rooms)
+    i = notified_row(top, n.get("title", ""), n.get("text", ""), rooms)
+    if i is None:
+        return None, None, False, merged, None
+    room, group = top[i]["name"], bool(top[i].get("members"))
+    if sum(r["room"] == room for r in merged) > 1:  # 같은 이름 방: 순서가 바뀌니 기억하지 않고 이번 위치로
+        return room, 1 + sum(c["name"] == room for c in top[:i]), group, merged, None
+    return room, None, group, merged, rid or None
+
+
+def ig_account():
+    """로그인된 인스타 계정 이름, 없으면 None."""
+    if not shutil.which("instagram-cli"):
+        return None
+    r = subprocess.run(["instagram-cli", "auth", "whoami"], capture_output=True, text=True, timeout=60)
+    m = re.search(r"@([A-Za-z0-9_.]+)", r.stdout + r.stderr)
+    return m.group(1) if m else None
+
+
+def agent_name():
+    """권한을 켜야 할 앱 이름: 이 서버를 띄운 앱(에이전트). 터미널에서 띄웠으면 그 터미널."""
+    pid = os.getppid()
+    for _ in range(4):
+        cmd = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not cmd:
+            break
+        ppid, _, comm = cmd.partition(" ")
+        m = re.search(r"/([^/]+)\.app/Contents/MacOS/", comm.strip())
+        if m and m.group(1) not in ("Python",):
+            return m.group(1)
+        pid = int(ppid or 1)
+    return None
+
+
+def ax_trusted():
+    """손쉬운 사용 권한. 서버와 그 아래 openkakao·도우미는 같은 앱(에이전트)의 권한으로 판정됨."""
+    try:
+        return bool(ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices").AXIsProcessTrusted())
+    except (OSError, AttributeError):
+        return None
+
+
+def notif_readable():
+    """전체 디스크 접근: notif-watch가 읽는 알림 센터 DB를 열 수 있는지."""
+    try:
+        with (Path.home() / "Library/Group Containers/group.com.apple.usernoted/db2/db").open("rb") as f:
+            return bool(f.read(1))
+    except OSError:
+        return False
+
+
+def kakao_all_spaces():
+    """Dock에서 카톡이 '모든 데스크톱'에 지정됐는지(openkakao와 같은 판정: com.apple.spaces app-bindings)."""
+    try:
+        with (Path.home() / "Library/Preferences/com.apple.spaces.plist").open("rb") as f:
+            bindings = plistlib.load(f).get("app-bindings") or {}
+    except (OSError, plistlib.InvalidFileException):
+        return False
+    return any(k.lower() == "com.kakao.kakaotalkmac" and v == "AllSpaces" for k, v in bindings.items())
+
+
+def perm_status(group=None):
+    """설정 패널(연결 현황)이 보여 줄 준비 상태. group: local(설치 여부) / kakao(카톡 실행·권한·데스크톱, 1초 안)
+    / ig(instagram-cli 로그인 확인). 화면은 셋을 따로 요청해 끝나는 대로 항목마다 결과를 보여 줌. group이 없으면 전부.
+    openkakao doctor는 쓰지 않음(15초 넘게 걸리고 방 목록·검색창까지 건드림)."""
+    out = {}
+    if group in (None, "local"):
+        out.update(agent=agent_name(), kakao_installed=Path("/Applications/KakaoTalk.app").exists(),
+                   patched_openkakao=_LOCAL_OKC.exists(), ig_installed=bool(shutil.which("instagram-cli")),
+                   ig_media=bool(setting("ig_media")), ffmpeg=bool(shutil.which("ffmpeg")))
+    if group in (None, "ig"):
+        out["ig_user"] = ig_account()
+    if group in (None, "kakao"):
+        running = subprocess.run(["pgrep", "-x", "KakaoTalk"], capture_output=True).returncode == 0
+        ax = ax_trusted()
+        signed_in = None  # 손쉬운 사용 권한이 없으면 알 수 없음
+        if running and ax and AXWATCH.exists():
+            signed_in = subprocess.run([str(AXWATCH), "signed-in"], capture_output=True, timeout=10).returncode == 0
+        out.update(kakao_running=running, kakao_signed_in=signed_in, ax=ax, notif=notif_readable(),
+                   all_spaces=kakao_all_spaces())
+    return out
+
+
+def setup_action(body):
+    """처음 실행 안내의 버튼 동작. (결과 dict)"""
+    action = body.get("action")
+    if action == "open_kakao":
+        subprocess.run(["open", "-a", "KakaoTalk"])
+        return {"ok": True}
+    if action == "all_spaces":  # 카톡 창을 모든 데스크톱에 표시: 방 열기·사진 전송이 데스크톱과 무관하게 됨(Dock 한 번 재시작)
+        with KakaoBusy():
+            r = subprocess.run([OKC, "init", "--yes", "--skill", "none", "--all-spaces"], capture_output=True, text=True, timeout=120)
+        return {"ok": r.returncode == 0} if r.returncode == 0 else {"error": (r.stderr or r.stdout).strip().splitlines()[-1:]}
+    if action == "ig_login":
+        user, pw, code = str(body.get("username", "")).strip().lstrip("@"), str(body.get("password", "")), str(body.get("code", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", user) or not pw:
+            return {"error": "Enter your username and password."}
+        # shortcut: instagram-cli 비대화형 로그인은 비밀번호를 실행 인자로 받음(로그인하는 동안 같은 Mac의 ps에 보일 수 있음)
+        cmd = ["instagram-cli", "auth", "login", "-u", user, "-p", pw] + (["--totp", code] if code else [])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+        acct = ig_account()
+        if acct:
+            IG.relogin.set()
+            return {"ok": True, "user": acct}
+        tail = CTRL.sub("", (r.stdout + r.stderr)).strip().splitlines()
+        return {"error": (tail[-1] if tail else "Login failed.")[:300]}
+    if action == "ig_logout":
+        subprocess.run(["instagram-cli", "auth", "logout"], capture_output=True, text=True, timeout=60)
+        IG.stop()
+        IG.relogin.set()
+        return {"ok": True}
+    return {"error": "unknown action"}
+
+
+SETTINGS = {"ax": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            "fda": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"}
+
+
+PAGE_FILE = HERE / "web/index.html"  # 화면(HTML·CSS·JS). 서버가 토큰·이름만 넣어 보냄
+
+
+def web_token():
+    """재시작해도 열린 화면이 계속 쓰도록 토큰을 파일(0600)에 둠."""
+    f = DATA / "token"
+    try:
+        tok = f.read_text().strip()
+        if len(tok) >= 20:
+            return tok
+    except OSError:
+        pass
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tok = secrets.token_urlsafe(18)
+    f.touch(mode=0o600)
+    f.write_text(tok)
+    return tok
+
+
+def serve(port=WEB_PORT):
+    token = web_token()
+    subs, subs_lock = [], threading.Lock()
+
+    def publish_event(obj):
+        ev = json.dumps(obj, ensure_ascii=False)
+        with subs_lock:
+            for q in subs:
+                q.put(ev)
+
+    def publish_change(p, room, messages=None):
+        publish_event({"type": "change", "p": p, "room": room, "messages": messages})
+
+    reading, reading_lock = set(), threading.Lock()
+
+    def read_and_push(p, room):
+        """바뀐 방을 서버가 바로 읽어 메시지를 실어 알림(화면이 다시 묻는 왕복을 없앰). 읽는 중에 또 오면 끝나고 한 번 더."""
+        with reading_lock:
+            if (p, room) in reading:
+                reading.add((p, room, "again"))
+                return
+            reading.add((p, room))
+        try:
+            while True:
+                if p == "k":
+                    msgs, err = kakao_history(room, 20)
+                else:
+                    msgs, err = IG.history(room, 10, seen=False)  # 새 메시지 확인은 한 페이지(0.5초)면 됨
+                if not err:
+                    history_mem[(p, room, None)] = msgs
+                publish_change(p, room, None if err else msgs)
+                with reading_lock:
+                    if (p, room, "again") not in reading:
+                        reading.discard((p, room))
+                        return
+                    reading.discard((p, room, "again"))
+        except Exception:
+            with reading_lock:
+                reading.discard((p, room))
+            raise
+
+    def kakao_changed(p, room):
+        """열린 카톡 채팅창에 줄이 늘었음. 같은 이름 방은 어느 쪽인지 몰라 화면이 다시 읽게 둠."""
+        if sum(r["room"] == room for r in rooms_state["rooms"] or []) > 1:
+            return publish_change(p, room)
+        threading.Thread(target=read_and_push, args=(p, room), daemon=True).start()
+
+    def publish(p, room, title, sender, text, pick=None):
+        ev = json.dumps({"p": p, "room": room, "pick": pick, "title": title, "from": sender, "text": text}, ensure_ascii=False)
+        with subs_lock:
+            for q in subs:
+                q.put(ev)
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def guard(self):
+            """DNS rebinding(Host)과 다른 사이트의 요청(토큰)을 막는다. 통과하면 (path, query)."""
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+                return self.reply({"error": "bad host"}, 403)
+            tok = self.headers.get("X-Token") or (q.get("t") or [""])[0]
+            if u.path != "/" and not secrets.compare_digest(tok, token):
+                return self.reply({"error": "bad token"}, 403)
+            return u.path, {k: v[0] for k, v in q.items()}
+
+        def reply(self, obj, code=200, ctype="application/json; charset=utf-8"):
+            b = obj.encode() if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            g = self.guard()
+            if not g:
+                return
+            path, q = g
+            if path == "/":
+                name, plan = profile()
+                lang = setting("lang", "auto")
+                page = (PAGE_FILE.read_text().replace("__TOKEN__", token)
+                        .replace("__LANG__", lang if lang in ("auto", "en", "ko") else "auto").replace("__NAME__", html.escape(name))
+                        .replace("__INITIAL__", html.escape(name[:1].upper())).replace("__PLAN__", html.escape(plan)))
+                self.reply(page, ctype="text/html; charset=utf-8")
+            elif path == "/rooms":
+                rooms_ready.wait(120)
+                err = rooms_state["error"]
+                self.reply({"rooms": (rooms_state["rooms"] or []) + IG.rooms(),
+                            "error": err and f"Could not read the KakaoTalk chat list. Show the KakaoTalk main window once (Window → Chats), then press ⌘R. ({err})"})
+            elif path == "/history":
+                n = max(5, min(50, int(q.get("n") or 30)))  # 실시간 새로고침은 적게 읽음
+                pick = int(q["pick"]) if (q.get("pick") or "").isdigit() else None
+                hkey = (q.get("p"), q.get("room", ""), pick)
+                if q.get("cached"):  # 방을 열자마자 보여 줄 마지막 대화(없으면 null)
+                    return self.reply({"messages": history_mem.get(hkey)})
+                if q.get("p") == "k":
+                    msgs, err = kakao_history(q.get("room", ""), n, pick)
+                else:
+                    msgs, err = IG.history(q.get("room", ""), n)
+                if not err:
+                    history_mem[hkey] = msgs
+                self.reply({"error": err} if err else {"messages": msgs})
+            elif path == "/settings":
+                self.reply(all_settings())
+            elif path == "/status":
+                self.reply(perm_status(q.get("group") if q.get("group") in ("local", "kakao", "ig") else None))
+            elif path == "/events":
+                self.events()
+            else:
+                self.reply({"error": "not found"}, 404)
+
+        def do_POST(self):
+            g = self.guard()
+            if not g:
+                return
+            n = int(self.headers.get("Content-Length") or 0)
+            if g[0] == "/upload":
+                return self.upload(g[1], n)
+            if g[0] == "/settings":
+                body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+                for k, kind in (("ig_media", bool), ("theme", str), ("opacity", (int, float)), ("profile_name", str),
+                                ("profile_plan", str), ("onboarded", bool), ("hide_kakao", bool), ("tutorial_done", bool), ("lang", str)):
+                    if isinstance(body.get(k), kind):
+                        set_setting(k, body[k])
+                if isinstance(body.get("hide_kakao"), bool):
+                    apply_hide_kakao(body["hide_kakao"])
+                return self.reply(all_settings())
+            if g[0] == "/setup":
+                return self.reply(setup_action(json.loads(self.rfile.read(min(n, 4096)) or b"{}")))
+            if g[0] == "/open-settings":
+                body = json.loads(self.rfile.read(min(n, 1024)) or b"{}")
+                url = SETTINGS.get(body.get("pane"))
+                if url:
+                    subprocess.run(["open", url])
+                agent = agent_name()
+                app_path = Path.home() / "Library/Application Support/oh-my-message" / f"{agent}.app"
+                if body.get("pane") == "fda" and agent and app_path.exists():  # 전체 디스크 접근 목록에 끌어다 넣기 쉽게
+                    # 시스템 설정이 늦게 앞으로 떠서 Finder를 덮으므로, 잠시 뒤 Finder를 앞으로 띄움
+                    threading.Timer(1.5, lambda: subprocess.run(["open", "-R", str(app_path)])).start()
+                return self.reply({"ok": bool(url)})
+            try:
+                body = json.loads(self.rfile.read(min(n, 65536)))
+                p, room, text = body["p"], body["room"], body["text"].strip()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.reply({"error": "bad request"}, 400)
+            if g[0] != "/send" or p not in ("k", "i") or not (room and text):
+                return self.reply({"error": "bad request"}, 400)
+            pick = body.get("pick") if isinstance(body.get("pick"), int) and body.get("pick") > 0 else None
+            err = kakao_send(room, text, pick) if p == "k" else IG.send(room, text)
+            self.reply({"error": err} if err else {"ok": True})
+
+        def upload(self, q, n):
+            p, room = q.get("p"), q.get("room", "")
+            name = CTRL.sub("", Path(q.get("name") or "file").name).strip() or "file"
+            if p not in ("k", "i") or not room:
+                return self.reply({"error": "bad request"}, 400)
+            if n <= 0 or n > MAX_UPLOAD:
+                self.close_connection = True  # 본문을 읽지 않고 끊음
+                return self.reply({"error": "Files up to 300 MB can be sent."}, 413)
+            UPLOADS.mkdir(parents=True, exist_ok=True)
+            folder = Path(tempfile.mkdtemp(prefix="kc-", dir=UPLOADS))
+            try:
+                dest = folder / (unique_name(name) if p == "k" else name)
+                with dest.open("wb") as f:
+                    left = n
+                    while left:
+                        chunk = self.rfile.read(min(left, 1 << 20))
+                        if not chunk:
+                            return self.reply({"error": "The upload was interrupted."}, 400)
+                        f.write(chunk)
+                        left -= len(chunk)
+                pick = int(q["pick"]) if (q.get("pick") or "").isdigit() else None
+                err = kakao_send_file(room, dest, pick) if p == "k" else ig_send_file(room, dest)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+            self.reply({"error": err} if err else {"ok": True, "name": dest.name})
+
+        def events(self):
+            q = queue.Queue()
+            with subs_lock:
+                subs.append(q)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                while True:
+                    try:
+                        self.wfile.write(f"data: {q.get(timeout=15)}\n\n".encode())
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                with subs_lock:
+                    subs.remove(q)
+
+    # 지난번 방 목록을 바로 보여 주고, 시작할 때 위쪽만 맞춤(rooms_loop)
+    rooms_state, rooms_ready = {"rooms": load_json(ROOMS_CACHE, None), "error": None}, threading.Event()
+    if rooms_state["rooms"]:
+        rooms_state["rooms"] = number_duplicates(rooms_state["rooms"])
+        rooms_ready.set()
+
+    rooms_lock = threading.Lock()
+
+    def set_rooms(rooms):
+        with rooms_lock:
+            rooms_state.update(rooms=rooms, error=None)
+        ROOMS_CACHE.write_text(json.dumps(rooms, ensure_ascii=False))
+        publish_event({"type": "rooms"})
+
+    def refresh_rooms(wait=True):
+        rooms, err = kakao_rooms(wait)
+        if rooms:
+            # 카톡은 화면에 불러온 방만 보여 줌(재시작 직후엔 수십 개): 지난 목록의 나머지를 뒤에 이어 붙임
+            seen = {r["room"] for r in rooms}
+            set_rooms(number_duplicates(rooms + [dict(r, unread=0) for r in rooms_state["rooms"] or [] if r["room"] not in seen]))
+        elif not rooms_state["rooms"]:
+            rooms_state["error"] = err
+        rooms_ready.set()
+        return bool(rooms)
+
+    def rooms_loop():
+        """지난번 목록이 있으면 위쪽 30줄만 읽어 맞추고, 없으면 전체를 읽음(방 300여 개면 30초 동안 카톡 조작을 막음).
+        그 뒤엔 2분마다 위쪽 12줄로 순서·안 읽음 수를 맞춤. 새 메시지 알림이 오면 그때도 위쪽을 읽음(kakao_notified)."""
+        while True:
+            if rooms_state["rooms"]:
+                top, err = kakao_top(30)
+                if top:
+                    set_rooms(merge_top(top, rooms_state["rooms"]))
+                    break
+            elif refresh_rooms(True):
+                break
+            time.sleep(30)
+        while True:
+            time.sleep(120)
+            top, _ = kakao_top(12, wait=False)
+            if top:
+                set_rooms(merge_top(top, rooms_state["rooms"] or []))
+
+    kakao_ids = load_json(KAKAO_IDS, {})  # 알림의 방 번호 → 방 이름(이름이 하나뿐인 방만)
+
+    def kakao_notified(n):
+        """카톡 알림 → 그 방을 맨 위로 올리고 알림(판단은 resolve_notification)."""
+        room, pick, group, rooms, remember = resolve_notification(n, rooms_state["rooms"] or [], kakao_ids,
+                                                                  lambda k: kakao_top(k)[0])
+        if remember:
+            kakao_ids[remember] = room
+            save_json(KAKAO_IDS, kakao_ids)
+        if rooms is not None:
+            set_rooms(rooms)
+        if room:  # 못 찾았으면 목록 순서·안 읽음 수만 맞춤
+            publish("k", room, room, n["title"] if group else None, n["text"], pick)
+
+    signal.signal(signal.SIGTERM, stop_children)
+    apply_hide_kakao(bool(setting("hide_kakao", True)))
+    # 앞 서버가 아직 포트를 놓지 않았을 수 있음: 5초까지 기다렸다가, 그래도 쓰이고 있으면 그 서버를 그대로 쓰게 둠
+    for _ in range(10):
+        try:
+            srv = Server(("127.0.0.1", port), H)
+            break
+        except OSError:
+            time.sleep(0.5)
+    else:
+        sys.exit("port %d in use by another server" % port)
+    srv.daemon_threads = True
+    history_mem = {}  # (p, room, pick) → 마지막으로 읽은 대화. 메모리에만 둠(대화 내용을 디스크에 쓰지 않음)
+
+    def ig_prefetch(threads):
+        """인스타 방 대화를 미리 읽어 둠(읽음 처리는 하지 않음): 방을 열면 바로 보임."""
+        for t in threads:
+            msgs, err = IG.history(t, 20, seen=False)
+            if not err:
+                history_mem[("i", t, None)] = msgs
+            time.sleep(0.3)  # 인스타에 몰아서 요청하지 않음
+
+    def ig_inbox_changed():
+        publish_event({"type": "rooms"})
+        fresh = [t["id"] for t in IG.inbox if ("i", t["id"], None) not in history_mem]
+        if fresh:
+            threading.Thread(target=ig_prefetch, args=(fresh,), daemon=True).start()
+
+    def ig_message(thread, msg):
+        publish_event({"type": "change", "p": "i", "room": thread,
+                       "add": [{"t": hhmm(msg.get("ts")), "from": msg.get("from"), "me": msg.get("me"), "msg": msg.get("msg")}]})
+        threading.Timer(1.5, read_and_push, args=("i", thread)).start()
+        # 받은 것은 방을 위로 올리고 알림(내가 다른 기기에서 보낸 것은 열린 방에만 반영됨)
+        if not msg.get("me"):
+            publish("i", thread, IG.title(thread) or "Instagram", msg.get("from"), msg.get("msg"))
+    IG.on_message = ig_message
+    IG.on_inbox = ig_inbox_changed
+    IG.start()
+    for f, a in ((rooms_loop, ()), (kakao_tail, (kakao_notified,)), (kakao_changes, (kakao_changed,))):
+        threading.Thread(target=f, args=a, daemon=True).start()
+    srv.serve_forever()
+
+
+# ---------------------------------------------------------------- demo
+
+DEMO_KAKAO = [  # (방, 인원 수, 안 읽음, 대화). 가짜 이름·가짜 대화: README 스크린샷과 화면 시험용
+    ("점심 메이트 🍱", 5, 2, [("수빈", "오늘 점심 뭐 먹을까요?"), ("도윤", "회사 앞에 새로 생긴 쌀국수집 어때요"), (None, "좋아요! 12시 10분에 1층에서 봐요"),
+                         ("수빈", "[사진]"), ("수빈", "여기 메뉴판이에요"), ("하린", "저는 조금 늦어요 먼저 주문해 주세요 🙏")]),
+    ("지민", None, 0, [("지민", "내일 발표 자료 다 됐어?"), (None, "거의! 마지막 장만 다듬으면 돼"), ("지민", "오 굿 끝나면 한 번만 보여줘"),
+                    (None, "응 퇴근 전에 보낼게"), ("지민", "고마워 👍")]),
+    ("프로젝트 스터디", 4, 0, [("태오", "이번 주 범위는 3장까지"), ("예린", "자료 올려 둘게요"), ("예린", {"file": "3장_정리.pdf"}), (None, "감사합니다!")]),
+    ("엄마", None, 1, [("엄마", "주말에 집에 오니?"), (None, "토요일 저녁에 갈게요"), ("엄마", "반찬 해 놓을게 조심히 와")]),
+    ("동기 단톡", 12, 0, [("준호", "다음 주 금요일 저녁 다들 되나?"), ("서연", "나 가능!"), (None, "나도 👍")]),
+    ("택배 알리미", None, 0, [("택배 알리미", "고객님의 상품이 배송 완료되었습니다.")]),
+]
+DEMO_IG = [  # (스레드, 제목, 단톡방, 안 읽음, 대화)
+    ("demo-ig-1", "Hana Lee", False, 1, [("Hana Lee", "did you see the photos from saturday?"), (None, "yes!! the sunset one is so good"), ("Hana Lee", "[photo]"), ("Hana Lee", "sending the rest tonight")]),
+    ("demo-ig-2", "Weekend trip ✈️", True, 0, [("Minsu Park", "train tickets booked 🚄"), ("Hana Lee", "I'll bring snacks"), (None, "I'll find a place for dinner")]),
+    ("demo-ig-3", "Minsu Park", False, 0, [("Minsu Park", "lol"), (None, "😂")]),
+]
+
+
+def demo_messages(convo, start=9 * 60 + 41):
+    out = []
+    for i, (who, what) in enumerate(convo):
+        m = start + i * 3
+        msg = {"t": f"{m // 60:02d}:{m % 60:02d}", "from": who, "me": who is None, "msg": what if isinstance(what, str) else ""}
+        if isinstance(what, dict):
+            msg["file"] = what["file"]
+        out.append(msg)
+    return out
+
+
+class DemoInstagram:
+    """데모 모드의 인스타: 가짜 받은편지함·대화. 보내면 대화에 붙음."""
+    def __init__(self):
+        self.inbox = [{"id": t, "title": title, "group": g, "unread": bool(u), "last": None, "ts": 0} for t, title, g, u, _ in DEMO_IG]
+        self.chats = {t: demo_messages(c, 20 * 60 + 5) for t, _, _, _, c in DEMO_IG}
+        self.on_message = self.on_inbox = lambda *a: None
+        self.relogin = threading.Event()
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    rooms = Instagram.rooms
+    title = Instagram.title
+
+    def history(self, thread, n=20, seen=True):
+        return self.chats.get(thread, [])[-n:], None
+
+    def send(self, thread, text):
+        self.chats.setdefault(thread, []).append({"t": datetime.now().strftime("%H:%M"), "from": None, "me": True, "msg": text})
+
+
+def demo():
+    """README 스크린샷·화면 시험용 서버: 가짜 방·대화(카톡·인스타·실제 설정은 건드리지 않음). omm demo [포트, 기본 8766]"""
+    port = int(sys.argv[2]) if len(sys.argv) > 2 else 8766
+    if not os.environ.get("OMM_DEMO"):  # 설정·토큰을 임시 폴더에 두고 다시 시작
+        tmp = tempfile.mkdtemp(prefix="omm-demo-")
+        os.execve(sys.executable, [sys.executable, os.path.realpath(__file__), "demo", str(port)],
+                  dict(os.environ, OMM_DEMO="1", OMM_DATA=tmp))
+    chats = {name: demo_messages(c) for name, _, _, c in DEMO_KAKAO}
+
+    def history(room, n=15, pick=None):
+        return chats.get(room, [])[-n:], None
+
+    def send(room, text, pick=None):
+        chats.setdefault(room, []).append({"t": datetime.now().strftime("%H:%M"), "from": None, "me": True, "msg": text})
+
+    def send_file(room, path, pick=None):
+        chats.setdefault(room, []).append({"t": datetime.now().strftime("%H:%M"), "from": None, "me": True,
+                                           "msg": "[사진]" if path.suffix.lower() in IMAGE_EXT else "", "file": None if path.suffix.lower() in IMAGE_EXT else path.name})
+
+    status = {"agent": "oh-my-message Agent", "kakao_installed": True, "patched_openkakao": True, "ig_installed": True,
+              "ig_media": False, "ffmpeg": True, "ig_user": "alex.codes", "kakao_running": True, "kakao_signed_in": True,
+              "ax": True, "notif": True, "all_spaces": True}
+    globals().update(kakao_history=history, kakao_send=send, kakao_send_file=send_file, IG=DemoInstagram(),
+                     kakao_top=lambda n=8, wait=True: ([], "demo"), kakao_tail=lambda emit: None, kakao_changes=lambda cb: None,
+                     perm_status=lambda group=None: status, apply_hide_kakao=lambda on: None,
+                     setup_action=lambda body: {"ok": True, "user": "alex.codes"})
+    if not SETTINGS_FILE.exists():
+        for k, v in (("profile_name", "Alex Kim"), ("profile_plan", "Pro"), ("onboarded", True)):
+            set_setting(k, v)
+    save_json(ROOMS_CACHE, number_duplicates([kakao_room({"name": n, "members": m, "unread": u}) for n, m, u, _ in DEMO_KAKAO]))
+    print(f"demo: http://127.0.0.1:{port}/  (data {DATA})", flush=True)
+    serve(port)
+
+
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """화면이 연결을 끊은 것(새로고침·앱 종료)은 오류가 아님: 로그에 남기지 않음."""
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
+
+
+def port_open(port):
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def web():
+    if not port_open(WEB_PORT):
+        logf = DATA / "web.log"
+        logf.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen([os.path.realpath(sys.argv[0]), "serve"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=logf.open("a"), stderr=subprocess.STDOUT)
+        for _ in range(30):
+            if port_open(WEB_PORT):
+                break
+            time.sleep(0.1)
+        else:
+            sys.exit(f"서버가 안 뜸: {logf}")
+    url = f"http://127.0.0.1:{WEB_PORT}/"
+    if os.path.isdir("/Applications/Google Chrome.app"):
+        subprocess.run(["open", "-na", "Google Chrome", "--args", f"--app={url}"])  # 주소창 없는 앱 창
+    else:
+        subprocess.run(["open", url])
+
+
+# ---------------------------------------------------------------- tmux
+
+def up():
+    if not shutil.which("tmux"):
+        sys.exit("tmux 필요: brew install tmux")
+    me = os.path.realpath(sys.argv[0])
+    if subprocess.run(["tmux", "has-session", "-t", "dev"], capture_output=True).returncode != 0:
+        subprocess.run(["tmux", "new-session", "-d", "-s", "dev", "-n", "server", me, "tail"], check=True)
+        subprocess.run(["tmux", "split-window", "-v", "-l", "30%", "-t", "dev:server", me, "repl"], check=True)
+        if shutil.which("discordo"):
+            subprocess.run(["tmux", "new-window", "-d", "-t", "dev", "-n", "scratch", "discordo"], check=True)
+    os.execvp("tmux", ["tmux", "switch-client" if os.environ.get("TMUX") else "attach", "-t", "dev"])
+
+
+def selftest():
+    assert split_name('"가족 단톡" 밥 먹자') == ("가족 단톡", "밥 먹자")
+    assert split_name("지수 밥 먹었어?") == ("지수", "밥 먹었어?")
+    assert split_name("지수") == ("지수", "")
+    msgs = [{"id": "3", "text": "c"}, {"id": "2", "text": "b", "isOutgoing": True}, {"id": "1"}, {"id": "0"}]
+    assert [m["id"] for m in ig_new(msgs, "0")] == ["1", "3"]
+    assert [m["id"] for m in ig_new(msgs, None)] == ["3"]
+    assert ig_new(msgs, "3") == []
+    assert clean("a\x1b[2Jb\nc") == "a[2Jb ↵ c"
+    assert kakao_hint("the chat-list row's context menu did not appear to Accessibility in time").startswith("Could not open")
+    assert kakao_hint("chat 'x' not found") == "chat 'x' not found"
+    # 같은 이름 방 번호·제목
+    rs = number_duplicates([kakao_room({"name": "a"}), kakao_room({"name": "b", "members": 3}), kakao_room({"name": "a", "members": 2}),
+                            kakao_room({"name": "c"}), kakao_room({"name": "c"})])
+    assert [(r["title"], r.get("pick")) for r in rs] == [("a", 1), ("b", None), ("a 2", 2), ("c (1)", 1), ("c (2)", 2)]
+    # 위쪽 줄 합치기: 위로 올라온 방은 원래 자리에서 빠지고, 같은 이름 방은 인원 수가 같은 쪽이 빠짐
+    old = number_duplicates([kakao_room({"name": "x"}), kakao_room({"name": "a"}), kakao_room({"name": "a", "members": 2})])
+    merged = merge_top([{"name": "a", "members": 2, "unread": 1}], old)
+    assert [(r["room"], r.get("members"), r.get("pick"), r["unread"]) for r in merged] == [("a", 2, 1, 1), ("x", None, None, 0), ("a", None, 2, 0)]
+    # 알림 → 방: 단톡방 알림 제목은 보낸 사람이라 미리보기로 찾음
+    top = [{"name": "가족", "members": 4, "preview": "밥 먹자", "unread": 1}, {"name": "지수", "preview": "응", "unread": 0}]
+    assert notified_row(top, "엄마", "밥 먹자") == 0
+    assert notified_row(top, "지수", "응") == 1
+    assert notified_row(top, "누구", "모르는 말") is None
+    two = [{"name": "지수", "preview": "ㅋㅋ", "unread": 1}, {"name": "동기", "members": 9, "preview": "ㅋㅋ", "unread": 3}]
+    assert notified_row(two, "지수", "ㅋㅋ") == 0 and notified_row(two, "민수", "ㅋㅋ") == 1
+    assert notified_row([{"name": "지수", "preview": "사진", "unread": 1}], "지수", "사진을 보냈습니다.") == 0
+    assert same_text("아주 긴 메시지가 잘려서 보임", "아주 긴 메시지가 잘려서") and not same_text("", "")
+    # 알림 미리보기를 꺼 둔 경우: 문구가 비어도 안 읽음 수가 는 방으로 찾음
+    before = number_duplicates([kakao_room({"name": "가족", "members": 4, "unread": 0}), kakao_room({"name": "지수", "unread": 2})])
+    top = [{"name": "가족", "members": 4, "preview": "", "unread": 1}, {"name": "지수", "preview": "", "unread": 2}]
+    assert notified_row(top, "엄마", "", before) == 0
+    # 받는 경로 전체: 처음 보는 단톡방 번호 → 위쪽에서 찾아 기억 → 다음엔 카톡을 안 읽고 맨 위로
+    reads = []
+    def fake_top(k):
+        reads.append(k)
+        return [{"name": "동기", "members": 9, "preview": "내일 봐", "unread": 1}, {"name": "지수", "preview": "응", "unread": 0}]
+    rooms = number_duplicates([kakao_room({"name": "지수"}), kakao_room({"name": "동기", "members": 9})])
+    ids = {}
+    room, pick, group, rooms2, remember = resolve_notification({"chat_id": 77, "title": "민수", "text": "내일 봐"}, rooms, ids, fake_top)
+    assert (room, pick, group, remember, rooms2[0]["room"]) == ("동기", None, True, "77", "동기")
+    ids[remember] = room
+    room, _, group, rooms3, remember = resolve_notification({"chat_id": 77, "title": "민수", "text": "또"}, rooms2, ids, fake_top)
+    assert (room, group, remember, rooms3[0]["unread"], len(reads)) == ("동기", True, None, 2, 1)
+    # 단톡방 알림 제목(보낸 사람)이 1:1 방 이름과 같아도 그 1:1 방으로 보내지 않음
+    room, *_ = resolve_notification({"chat_id": 5, "title": "지수", "text": "내일 봐"}, rooms, {}, fake_top)
+    assert room == "동기"
+    # 같은 이름 방: 기억하지 않고 이번 위치(pick)
+    dup_top = lambda k: [{"name": "a", "members": 2, "preview": "hi", "unread": 1}, {"name": "a", "preview": "yo", "unread": 0}]
+    room, pick, _, _, remember = resolve_notification({"chat_id": 9, "title": "b", "text": "hi"},
+                                                      number_duplicates([kakao_room({"name": "a"}), kakao_room({"name": "a", "members": 2})]), {}, dup_top)
+    assert (room, pick, remember) == ("a", 1, None)
+    # 화면 JS와 인스타 도우미 문법(node가 있을 때)
+    page = PAGE_FILE.read_text()
+    assert all(k in page for k in ("__TOKEN__", "__NAME__", "__INITIAL__", "__PLAN__", "__LANG__"))
+    if shutil.which("node"):
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write(page[page.index("<script>") + 8:page.rindex("</script>")])
+        for js in (f.name, str(IGD_JS)):
+            r = subprocess.run(["node", "--check", js], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr[-500:]
+        os.unlink(f.name)
+    print("selftest ok")
+
+
+if __name__ == "__main__":
+    migrate_state()
+    cmds = {"tail": tail, "repl": repl, "web": web, "serve": serve, "demo": demo, "selftest": selftest}
+    cmds.get(sys.argv[1] if len(sys.argv) > 1 else "", up)()

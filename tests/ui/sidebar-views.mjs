@@ -1,0 +1,21 @@
+import fs from "node:fs";
+const [, , url, outDir] = process.argv, sleep = ms => new Promise(r => setTimeout(r, ms));
+let t; for (let i = 0; i < 50 && !t; i++) { try { t = await (await fetch("http://127.0.0.1:9333/json/list")).json(); } catch { await sleep(200); } }
+const ws = new WebSocket(t.find(x => x.type === "page").webSocketDebuggerUrl); await new Promise(r => ws.addEventListener("open", r));
+let id = 0; const pend = new Map(), errors = [];
+ws.addEventListener("message", e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m.result); pend.delete(m.id); } if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description); });
+const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({id: i, method, params})); });
+const js = async e => (await send("Runtime.evaluate", {expression: e, returnByValue: true})).result?.value;
+await send("Runtime.enable"); await send("Emulation.setDeviceMetricsOverride", {width: 1280, height: 820, deviceScaleFactor: 1, mobile: false});
+await send("Page.navigate", {url}); await sleep(500);
+await js(`localStorage.removeItem('kc.view')`); await send("Page.reload"); 
+for (let i = 0; i < 80 && !(await js(`document.querySelectorAll('.room').length`)); i++) await sleep(250);
+const state = () => js(`({labels: [...document.querySelectorAll('.label')].map(l => l.textContent), rooms: document.querySelectorAll('.room').length, search: document.getElementById('searchnav').classList.contains('active'), art: document.getElementById('artnav').classList.contains('active')})`);
+const down = sel => js(`document.querySelector('${sel}').dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))`);
+console.log("all:", JSON.stringify(await state()));
+await down('#searchnav'); console.log("search:", JSON.stringify(await state()));
+await js(`document.getElementById('artnav').click()`); console.log("artifacts:", JSON.stringify(await state()));
+await send("Emulation.setEmulatedMedia", {features: [{name: "prefers-color-scheme", value: "dark"}]}); await sleep(300);
+fs.writeFileSync(outDir + "/6-artifacts-dark.png", Buffer.from((await send("Page.captureScreenshot", {format: "png"})).data, "base64"));
+await js(`document.getElementById('artnav').click()`); console.log("artifacts again:", JSON.stringify(await state()));
+console.log("js errors:", errors.length ? errors : "none"); process.exit(0);

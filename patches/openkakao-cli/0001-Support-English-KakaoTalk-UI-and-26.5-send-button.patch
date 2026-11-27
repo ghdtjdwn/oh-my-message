@@ -1,0 +1,412 @@
+From 5a854849e5347b94d689ffbef46d865ece26f64b Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 10:59:30 +0900
+Subject: [PATCH 1/3] Support English KakaoTalk UI and 26.5 send button
+
+---
+ src/ax_send.rs | 242 +++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 225 insertions(+), 17 deletions(-)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index 9ff8970..20d100c 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -823,7 +823,14 @@ fn pick_preview_send_button(buttons: &[SheetButton]) -> Option<usize> {
+         let title = title(button);
+         title.starts_with("Send") || title.contains("전송") || title.contains("보내")
+     };
+-    unique(&|button| button.is_default && send_like(button)).or_else(|| unique(&send_like))
++    unique(&|button| button.is_default && send_like(button))
++        .or_else(|| unique(&send_like))
++        // English KakaoTalk 26.5 leaves the preview's send button untitled:
++        // accept it only as the sheet's lone enabled non-cancel button.
++        .or_else(|| match candidates.as_slice() {
++            [only] if title(&buttons[*only]).is_empty() => Some(*only),
++            _ => None,
++        })
+ }
+ 
+ /// A standard folder the open panel's sidebar lists, which the AX-only file
+@@ -1127,7 +1134,7 @@ fn composer_mode(description: Option<&str>) -> ComposerMode {
+             ComposerMode::Reply
+         }
+         Some(description) if description.ends_with("수정 메시지 입력") => ComposerMode::Edit,
+-        Some("메시지 입력") => ComposerMode::Normal,
++        Some("메시지 입력" | "Enter a message") => ComposerMode::Normal,
+         _ => ComposerMode::Unknown,
+     }
+ }
+@@ -1725,6 +1732,27 @@ mod policy_tests {
+         }
+     }
+ 
++    #[test]
++    fn preview_send_button_falls_back_to_the_lone_untitled_button() {
++        let sheet = |title: &str, is_cancel: bool| SheetButton {
++            title: Some(title.to_string()),
++            enabled: true,
++            is_default: false,
++            is_cancel,
++        };
++        assert_eq!(pick_preview_send_button(&[sheet("Cancel", true), sheet("", false)]), Some(1));
++        // Two untitled candidates: refuse to guess.
++        assert_eq!(
++            pick_preview_send_button(&[sheet("Cancel", true), sheet("", false), sheet("", false)]),
++            None
++        );
++        // The open panel itself never qualifies.
++        assert_eq!(
++            pick_preview_send_button(&[sheet("Cancel", true), sheet("", false), sheet("Open", false)]),
++            None
++        );
++    }
++
+     #[test]
+     fn file_delivery_needs_a_new_outgoing_attachment_bubble() {
+         let before = vec![row(None, false, false), row(Some("[파일]"), true, true)];
+@@ -4252,7 +4280,7 @@ end run
+         }
+     }
+ 
+-    const OPEN_CHAT_MENU_TITLES: &[&str] = &["채팅방 열기", "Open chat", "Open Chat"];
++    const OPEN_CHAT_MENU_TITLES: &[&str] = &["채팅방 열기", "Enter chatroom", "Open chat", "Open Chat"];
+     const MENU_WAIT: Duration = Duration::from_secs(2);
+ 
+     fn menu_items(menu: &AXUIElement) -> Vec<(AXUIElement, Option<String>)> {
+@@ -4947,6 +4975,8 @@ end run
+ 
+     /// Title of the chat window's send button (KakaoTalk 26.9.0, Korean UI).
+     const SEND_BUTTON_TITLE: &str = "전송";
++    /// The composer's send button: `전송` (Korean UI) or `Send` (English UI).
++    const SEND_BUTTON_TITLES: &[&str] = &[SEND_BUTTON_TITLE, "Send"];
+     /// Rows from the end of the message table that delivery verification
+     /// compares. The committed bubble is the newest row; a larger window only
+     /// makes every verification poll slower.
+@@ -5022,10 +5052,14 @@ end run
+         };
+         let mut buttons = Vec::new();
+         snap.find_all("AXButton", &mut buttons);
+-        let send_buttons: Vec<_> = buttons
+-            .into_iter()
+-            .filter(|button| button.title.as_deref() == Some(SEND_BUTTON_TITLE))
++        let mut send_buttons: Vec<_> = buttons
++            .iter()
++            .copied()
++            .filter(|button| button.title.as_deref().is_some_and(|t| SEND_BUTTON_TITLES.contains(&t)))
+             .collect();
++        if send_buttons.is_empty() {
++            send_buttons.extend(unlabeled_send_button(&buttons));
++        }
+         let send_button = match send_buttons.as_slice() {
+             [] => None,
+             [button] => Some(button.element.clone()),
+@@ -5041,6 +5075,27 @@ end run
+         }))
+     }
+ 
++    /// English KakaoTalk (seen on 26.5) exposes the composer's send button with
++    /// no title, description or help. It is the only label-less button on the
++    /// composer toolbar row, to the right of the `⌘O` send-files button.
++    fn unlabeled_send_button<'a>(buttons: &[&'a AxNode]) -> Option<&'a AxNode> {
++        let blank = |s: &Option<String>| s.as_deref().is_none_or(|v| v.trim().is_empty());
++        let middle = |b: &AxNode| Some(b.position_y? + b.height.unwrap_or(0.0) / 2.0);
++        let attach = buttons
++            .iter()
++            .find(|b| b.help.as_deref().is_some_and(|h| h.trim_end().ends_with("⌘O")))?;
++        let (attach_x, attach_y) = (attach.position_x?, middle(attach)?);
++        let mut found = buttons.iter().copied().filter(|b| {
++            blank(&b.title)
++                && blank(&b.description)
++                && blank(&b.help)
++                && b.position_x.is_some_and(|x| x > attach_x)
++                && middle(b).is_some_and(|y| (y - attach_y).abs() < 16.0)
++        });
++        let first = found.next()?;
++        found.next().is_none().then_some(first)
++    }
++
+     /// Wait (bounded) until the exact chat window exposes a readable composer
+     /// and message table, as a just-opened window can take a moment.
+     fn wait_for_chat_elements(
+@@ -5181,7 +5236,7 @@ end run
+             let spans: Vec<(f64, f64)> = nodes
+                 .into_iter()
+                 .filter(|n| clock.as_ref().is_none_or(|c| !same_element(c, &n.element)))
+-                .filter(|n| !matches!(n.description.as_deref(), Some("공유" | "프로필")))
++                .filter(|n| !labeled(n.description.as_deref(), SHARE_LABELS) && !labeled(n.description.as_deref(), PROFILE_LABELS))
+                 .filter_map(|n| Some((n.position_x?, n.position_x? + n.width?)))
+                 .collect();
+             let left = spans.iter().map(|s| s.0).fold(f64::INFINITY, f64::min);
+@@ -5195,7 +5250,7 @@ end run
+             row.find_all("AXButton", &mut buttons);
+             buttons
+                 .into_iter()
+-                .find(|b| b.description.as_deref() == Some("공유"))
++                .find(|b| labeled(b.description.as_deref(), SHARE_LABELS))
+                 .and_then(AxNode::center_x)
+         };
+         let clock_center = time_label(row).and_then(AxNode::center_x);
+@@ -5244,7 +5299,7 @@ end run
+         row.find_all("AXButton", &mut buttons);
+         buttons
+             .iter()
+-            .any(|button| button.description.as_deref() == Some("프로필"))
++            .any(|button| labeled(button.description.as_deref(), PROFILE_LABELS))
+     }
+ 
+     fn message_in_row(row: &AxNode, text: String, bubble: &AxNode, outgoing: bool) -> AxMessage {
+@@ -5295,7 +5350,7 @@ end run
+             .find(|value| {
+                 !value.is_empty()
+                     && !super::is_clock_label(value)
+-                    && *value != "수정됨"
++                    && !EDITED_LABELS.contains(value)
+                     && !value.bytes().all(|b| b.is_ascii_digit())
+             })
+             .map(str::to_string)
+@@ -5572,7 +5627,7 @@ end run
+         row.find_all("AXButton", &mut buttons);
+         if let Some(button) = buttons
+             .into_iter()
+-            .find(|button| button.description.as_deref() == Some("공유"))
++            .find(|button| labeled(button.description.as_deref(), SHARE_LABELS))
+         {
+             return Some((super::FILE_BUBBLE_PLACEHOLDER.to_string(), button));
+         }
+@@ -5598,7 +5653,7 @@ end run
+         row.find_all("AXGroup", &mut groups);
+         groups
+             .into_iter()
+-            .find(|group| group.description.as_deref() == Some("파일"))
++            .find(|group| labeled(group.description.as_deref(), FILE_CARD_LABELS))
+     }
+ 
+     /// A 26.10 file card that offers 저장: KakaoTalk has the whole file.
+@@ -5608,7 +5663,7 @@ end run
+             card.find_all("AXButton", &mut buttons);
+             buttons
+                 .iter()
+-                .any(|button| button.description.as_deref() == Some("저장"))
++                .any(|button| labeled(button.description.as_deref(), SAVE_LABELS))
+         })
+     }
+ 
+@@ -5915,7 +5970,18 @@ end run
+         }
+     }
+ 
+-    const SIDEBAR_DESCRIPTIONS: &[&str] = &["사이드바", "Sidebar"];
++    const SIDEBAR_DESCRIPTIONS: &[&str] = &["사이드바", "Sidebar", "sidebar"];
++
++    // Bubble labels as KakaoTalk shows them in its Korean and English UI.
++    const SHARE_LABELS: &[&str] = &["공유", "Share"];
++    const PROFILE_LABELS: &[&str] = &["프로필", "Profile"];
++    const FILE_CARD_LABELS: &[&str] = &["파일", "File"];
++    const SAVE_LABELS: &[&str] = &["저장", "Save"];
++    const EDITED_LABELS: &[&str] = &["수정됨", "Edited"];
++
++    fn labeled(value: Option<&str>, labels: &[&str]) -> bool {
++        value.is_some_and(|value| labels.contains(&value.trim()))
++    }
+ 
+     /// The open panel's sidebar and file-list outlines (the list is absent
+     /// unless the panel is in list view).
+@@ -6020,6 +6086,74 @@ end run
+     /// row, press 열기, and return KakaoTalk's preview sheet with its
+     /// `1개 전송` button. No raise, no input events, no clipboard. On any
+     /// failure the sheet left showing is cancelled.
++    /// View-mode menu items that show the open panel as a list.
++    const LIST_VIEW_ITEMS: &[&str] = &["as List", "List", "목록으로", "목록"];
++
++    /// The open panel lists files by name only in list view. A panel that
++    /// opens in another view (column view on English macOS 27 here) is
++    /// switched through its view-mode menu button; the panel remembers it.
++    fn ensure_open_panel_list_view(panel: &AXUIElement) -> Result<()> {
++        if open_panel_outlines(panel)?.1.is_some() {
++            return Ok(());
++        }
++        let snap = snapshot_shallow(panel)?;
++        let mut buttons = Vec::new();
++        snap.find_all("AXMenuButton", &mut buttons);
++        let view_button = buttons
++            .iter()
++            .find(|button| {
++                button.description.as_deref().is_some_and(|d| {
++                    let d = d.trim();
++                    d.ends_with(" view") || d.ends_with("보기")
++                })
++            })
++            .ok_or_else(|| anyhow!("the open panel is not in list view and shows no view-mode button"))?;
++        view_button
++            .element
++            .perform_action(&CFString::new(kAXPressAction))
++            .map_err(|error| anyhow!("could not open the open panel's view menu: {error:?}"))?;
++        let deadline = Instant::now() + MENU_WAIT;
++        let item = loop {
++            let menus: Vec<AXUIElement> = view_button
++                .element
++                .children()
++                .map(|children| {
++                    children
++                        .iter()
++                        .filter(|child| role(child) == "AXMenu")
++                        .map(|child| (*child).clone())
++                        .collect()
++                })
++                .unwrap_or_default();
++            let items: Vec<_> = menus.iter().flat_map(menu_items).collect();
++            if crate::util::debug_enabled() && !items.is_empty() {
++                eprintln!(
++                    "[ax] open panel view menu: {:?}",
++                    items.iter().map(|(_, title)| title.clone()).collect::<Vec<_>>()
++                );
++            }
++            if let Some((item, _)) = items.into_iter().find(|(_, title)| {
++                title.as_deref().is_some_and(|t| LIST_VIEW_ITEMS.contains(&t.trim()))
++            }) {
++                break item;
++            }
++            if Instant::now() >= deadline {
++                anyhow::bail!("the open panel's view menu offers no list view");
++            }
++            sleep(Duration::from_millis(100));
++        };
++        item.perform_action(&CFString::new(kAXPressAction))
++            .map_err(|error| anyhow!("could not choose list view: {error:?}"))?;
++        let deadline = Instant::now() + FILE_PICKER_READY_TIMEOUT;
++        while open_panel_outlines(panel)?.1.is_none() {
++            if Instant::now() >= deadline {
++                anyhow::bail!("the open panel did not switch to list view in time");
++            }
++            sleep(Duration::from_millis(100));
++        }
++        Ok(())
++    }
++
+     fn pick_file_in_open_panel(
+         window: &AXUIElement,
+         send_files: &AXUIElement,
+@@ -6041,6 +6175,7 @@ end run
+                 sleep(Duration::from_millis(100));
+             };
+ 
++            ensure_open_panel_list_view(&panel)?;
+             let (sidebar, initial_list) = open_panel_outlines(&panel)?;
+             // Names shown before the sidebar click: without a path popup, an
+             // unchanged list may still be the previous folder's (see below).
+@@ -6536,7 +6671,7 @@ end run
+         row.find_all("AXButton", &mut buttons);
+         buttons
+             .iter()
+-            .any(|button| button.description.as_deref() == Some("공유"))
++            .any(|button| labeled(button.description.as_deref(), SHARE_LABELS))
+     }
+ 
+     /// KakaoTalk's attachment preview for the pasted file and its send
+@@ -6845,12 +6980,85 @@ end run
+             .perform_action(&CFString::new(kAXPressAction))
+             .err()
+             .map(|error| format!("{error:?}"));
++        if press_error.is_none() && !composer_cleared_within(field, PRESS_COMMIT_WAIT) {
++            // KakaoTalk 26.5 accepts AXPress on its send button and does nothing.
++            // With the exact message still in the composer, commit with Return
++            // posted to KakaoTalk's pid (focus-free), and only once the target
++            // composer is KakaoTalk's focused element, so the key cannot reach
++            // another chat.
++            if attr_as_string(field, "AXValue").as_deref() != Some(message) {
++                return Ok(CommitNote {
++                    uncertain: Some(
++                        "the composer changed after 전송 was pressed; check KakaoTalk before retrying"
++                            .to_string(),
++                    ),
++                    press_error: None,
++                });
++            }
++            if let Err(error) = focus_target_composer(app, chat_display_name, field) {
++                clear_own_insertion();
++                return Err(coded(
++                    ErrorCode::SendButtonMissing,
++                    format!("pressing 전송 did not send, and {error:#}; nothing was sent"),
++                ));
++            }
++            let pid = find_kakaotalk_pid()?;
++            post_key_to_pid(pid, RETURN_KEYCODE, true)?;
++            post_key_to_pid(pid, RETURN_KEYCODE, false)?;
++        }
+         Ok(CommitNote {
+             uncertain: None,
+             press_error,
+         })
+     }
+ 
++    /// How long a pressed 전송 gets to clear the composer before the Return
++    /// fallback in [`commit_with_send_button`].
++    const PRESS_COMMIT_WAIT: Duration = Duration::from_millis(900);
++
++    fn composer_cleared_within(field: &AXUIElement, wait: Duration) -> bool {
++        let deadline = Instant::now() + wait;
++        loop {
++            if attr_as_string(field, "AXValue").as_deref() == Some("") {
++                return true;
++            }
++            if Instant::now() >= deadline {
++                return false;
++            }
++            sleep(COMPOSER_VERIFY_POLL_INTERVAL);
++        }
++    }
++
++    /// Make the exact target's composer KakaoTalk's focused element without
++    /// raising KakaoTalk: `AXMain` on the window (KakaoTalk stays in the
++    /// background) and `AXFocused` on the composer, verified through the app's
++    /// `AXFocusedUIElement`.
++    fn focus_target_composer(
++        app: &AXUIElement,
++        chat_display_name: &str,
++        field: &AXUIElement,
++    ) -> Result<()> {
++        let window = find_chat_window(app, chat_display_name)?
++            .ok_or_else(|| anyhow!("the exact target window disappeared"))?;
++        let main_attr: AXAttribute<CFType> = AXAttribute::new(&CFString::new("AXMain"));
++        let focused_attr: AXAttribute<CFType> = AXAttribute::new(&CFString::new("AXFocused"));
++        let _ = window.set_attribute(&main_attr, CFBoolean::true_value().as_CFType());
++        let _ = field.set_attribute(&focused_attr, CFBoolean::true_value().as_CFType());
++        let deadline = Instant::now() + COMPOSER_VERIFY_TIMEOUT;
++        loop {
++            let focused = attr_as_element(app, "AXFocusedUIElement").is_some_and(|element| unsafe {
++                CFEqual(element.as_CFTypeRef(), field.as_CFTypeRef()) != 0
++            });
++            if focused {
++                return Ok(());
++            }
++            if Instant::now() >= deadline {
++                anyhow::bail!("the target composer could not be made KakaoTalk's focused element");
++            }
++            sleep(COMPOSER_VERIFY_POLL_INTERVAL);
++        }
++    }
++
+     /// The pre-26.9 commit (`--fallback-keys`): raise KakaoTalk and the exact
+     /// window behind the idle wait, focus the composer, set it, and post
+     /// Return to KakaoTalk's pid.
+@@ -6952,7 +7160,7 @@ end run
+                 row.find_all("AXStaticText", &mut labels);
+                 let edited = labels
+                     .iter()
+-                    .any(|label| label.value.as_deref().map(str::trim) == Some("수정됨"));
++                    .any(|label| labeled(label.value.as_deref(), EDITED_LABELS));
+                 Some(Bubble {
+                     text,
+                     outgoing,
+@@ -7392,7 +7600,7 @@ end run
+         let send = state
+             .buttons
+             .iter()
+-            .find(|(_, title, _)| title == SEND_BUTTON_TITLE)
++            .find(|(_, title, _)| SEND_BUTTON_TITLES.contains(&title.as_str()))
+             .map(|(button, _, _)| button.clone());
+         let Some(send) = send else {
+             let note = leave_mode_note(&window);
+-- 
+2.54.0
+
