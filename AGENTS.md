@@ -14,6 +14,7 @@
 | `macos/build.sh` | 두 앱 빌드. `APP_NAME`으로 이름 변경. 에이전트는 소스가 바뀔 때만 다시 빌드 |
 | `helpers/kakao-axwatch/` | 채팅창마다 대화 목록 줄 수 변화 감시(새 메시지 신호), 카톡 창 숨기기·꺼내기, 닫힌 메인 창 다시 띄우기 |
 | `helpers/igd.mjs` | 인스타 상주 도우미: 로그인한 InstagramClient로 받은편지함·읽기·보내기(JSON 한 줄)와 실시간 새 메시지 |
+| `helpers/iglogin.mjs` | 인스타 로그인: 단계 사이에 클라이언트를 유지해 인증 앱·SMS·백업·이메일 보안·보안 확인 코드를 이어 받고, 성공하면 실제 호출로 세션 검증 |
 | `helpers/igmedia.mjs` | 인스타 DM 사진·동영상 전송(실험 기능, 기본 꺼짐) |
 | `patches/openkakao-cli/` | openkakao-cli v1.19.4에 거는 패치: 영어 카톡 UI, 카톡 26.5 전송 버튼, 파일 이름 읽기, 영어 검색 버튼, 메뉴 없이 Return으로 방 열기, `ax-chats --limit` |
 | `scripts/install.sh` | 설치 스크립트 초안(공개 전 마무리 예정) |
