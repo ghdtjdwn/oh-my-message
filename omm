@@ -513,12 +513,20 @@ class Instagram:
         self.write_lock = threading.Lock()
         self.pending, self.ids = {}, iter(range(1, 1 << 62))
         self.inbox, self.error = [], None
+        self.checked = False  # 처음 로그인 확인이 끝났는지(그 전엔 사이드바에 '연결 중')
+        self.starting = False  # 방금 로그인해 도우미를 다시 띄우는 중
         self.on_message = lambda thread, msg: None  # 새 메시지(thread, {id, ts, me, from, msg})
         self.on_inbox = lambda: None  # 받은편지함이 바뀜
 
     def start(self):
         for f in (self._run, self._inbox_loop):
             threading.Thread(target=f, daemon=True).start()
+
+    def reconnect(self):
+        """로그인 직후: 예전 오류를 지우고 도우미를 바로 다시 띄움."""
+        self.error, self.starting = None, True
+        self.relogin.set()
+        self.on_inbox()
 
     def stop(self):
         """로그아웃: 도우미를 끄고 목록을 비움."""
@@ -530,7 +538,11 @@ class Instagram:
         while True:
             node, dist = ig_node()
             user = ig_account() if node and IGD_JS.exists() else None
+            if not self.checked:
+                self.checked = True
+                self.on_inbox()  # 사이드바가 연결 상태를 다시 받게 함
             if not user:
+                self.starting = False
                 self.relogin.wait(60)
                 self.relogin.clear()
                 continue
@@ -553,20 +565,28 @@ class Instagram:
                         self.inbox = o["inbox"]
                         self.on_inbox()
                     self.ready.set()
+                    self.starting = False
                 elif o.get("event") == "message":
                     self.on_message(o.get("thread"), o.get("msg") or {})
                     self.inbox_due.set()
                 elif o.get("event") == "error":
                     self.error = o.get("error")
             p.wait()
+            self.starting = False
+            self.on_inbox()  # 끊김을 사이드바에 알림
             self.ready.clear()
             self.proc = None
             for slot in list(self.pending.values()):
                 slot["res"] = {"error": "Instagram disconnected. Reconnecting…"}
                 slot["done"].set()
             self.pending.clear()
-            if self.relogin.wait(10):  # 로그아웃 등으로 일부러 끈 경우는 바로 다시 확인
+            # 인스타가 세션을 끊었으면(login_required) 다시 로그인할 때까지 재시도하지 않음(403 반복은 계정 경고 위험)
+            if self.relogin.wait(None if self.expired() else 10):  # 로그아웃 등으로 일부러 끈 경우는 바로 다시 확인
                 self.relogin.clear()
+
+    def expired(self):
+        """instagram-cli엔 세션이 남아 있지만 인스타 서버가 로그인을 다시 요구함."""
+        return any(k in (self.error or "") for k in ("login_required", '"ds_user_id" not found'))
 
     def _inbox_loop(self):
         while True:
@@ -599,7 +619,17 @@ class Instagram:
         r = slot["res"]
         return (None, r["error"]) if r.get("error") else (r.get("data"), None)
 
+    def state(self):
+        """사이드바용 연결 상태: ok | connecting | off(로그인 안 됨·만료·끊김, 이유는 error)."""
+        if self.ready.is_set():
+            return "ok"
+        if not self.checked or self.starting or (self.proc and self.proc.poll() is None and not self.error):
+            return "connecting"
+        return "off"
+
     def rooms(self):
+        if self.state() == "off":  # 끊긴 뒤 남은 목록은 열리지 않으므로 보이지 않게
+            return []
         return [{"p": "i", "room": t["id"], "title": t["title"], "group": t["group"], "unread": 1 if t["unread"] else 0}
                 for t in self.inbox]
 
@@ -620,6 +650,51 @@ class Instagram:
 
 
 IG = Instagram()
+
+
+class IgLogin:
+    """설정의 인스타 로그인. 인증 코드는 로그인 요청 뒤에 오므로 iglogin.mjs를 단계 사이에 살려 둠(10분 지나면 끔)."""
+    JS = HERE / "helpers/iglogin.mjs"
+
+    def __init__(self):
+        self.proc, self.lock, self.timer = None, threading.Lock(), None
+
+    def _kill(self):
+        if self.timer:
+            self.timer.cancel()
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+        self.proc = None
+
+    def step(self, req, new=False):
+        with self.lock:
+            if new:
+                self._kill()
+                node, dist = ig_node()
+                if not node:
+                    return {"status": "error", "error": "instagram-cli is not installed (brew install instagram-cli)."}
+                self.proc = subprocess.Popen([node, str(self.JS), str(dist)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            elif not (self.proc and self.proc.poll() is None):
+                return {"status": "error", "error": "The login timed out. Enter your username and password again."}
+            if self.timer:
+                self.timer.cancel()
+            self.timer = threading.Timer(600, self._kill)  # 응답이 멈추거나 코드를 안 넣으면 끔
+            self.timer.daemon = True
+            self.timer.start()
+            try:
+                self.proc.stdin.write(json.dumps(req) + "\n")
+                self.proc.stdin.flush()
+                line = self.proc.stdout.readline()
+                r = json.loads(line) if line else {"status": "error", "error": "Login helper stopped."}
+            except (OSError, ValueError):
+                r = {"status": "error", "error": "Login helper stopped."}
+            if r.get("status") != "code":
+                self._kill()
+            return r
+
+
+IG_LOGIN = IgLogin()
 
 
 def ig_new(messages, prev):
@@ -970,6 +1045,20 @@ def ig_account():
     return m.group(1) if m else None
 
 
+def ig_status():
+    """설정 패널의 인스타 상태. whoami는 저장된 세션만 보므로, 도우미가 실제로 받은편지함을 받았을 때만 연결됨."""
+    acct = ig_account()
+    ready = getattr(IG, "ready", None)
+    if not acct or ready is None:  # 로그인 안 됨, 또는 데모(가짜 인스타)
+        return {"ig_user": acct, "ig_error": None}
+    if not ready.is_set() and not IG.error:
+        ready.wait(15)  # 도우미가 뜨는 중
+    if ready.is_set():
+        return {"ig_user": acct, "ig_error": None}
+    err = "Session expired. Log in again" if IG.expired() else (IG.error or "Could not connect to Instagram")[:200]
+    return {"ig_user": None, "ig_error": err}
+
+
 def agent_name():
     """권한을 켜야 할 앱 이름: 이 서버를 띄운 앱(에이전트). 터미널에서 띄웠으면 그 터미널."""
     pid = os.getppid()
@@ -1023,7 +1112,7 @@ def perm_status(group=None):
                    patched_openkakao=_LOCAL_OKC.exists(), ig_installed=bool(shutil.which("instagram-cli")),
                    ig_media=bool(setting("ig_media")), ffmpeg=bool(shutil.which("ffmpeg")))
     if group in (None, "ig"):
-        out["ig_user"] = ig_account()
+        out.update(ig_status())
     if group in (None, "kakao"):
         running = subprocess.run(["pgrep", "-x", "KakaoTalk"], capture_output=True).returncode == 0
         ax = ax_trusted()
@@ -1046,18 +1135,20 @@ def setup_action(body):
             r = subprocess.run([OKC, "init", "--yes", "--skill", "none", "--all-spaces"], capture_output=True, text=True, timeout=120)
         return {"ok": r.returncode == 0} if r.returncode == 0 else {"error": (r.stderr or r.stdout).strip().splitlines()[-1:]}
     if action == "ig_login":
-        user, pw, code = str(body.get("username", "")).strip().lstrip("@"), str(body.get("password", "")), str(body.get("code", "")).strip()
-        if not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", user) or not pw:
-            return {"error": "Enter your username and password."}
-        # shortcut: instagram-cli 비대화형 로그인은 비밀번호를 실행 인자로 받음(로그인하는 동안 같은 Mac의 ps에 보일 수 있음)
-        cmd = ["instagram-cli", "auth", "login", "-u", user, "-p", pw] + (["--totp", code] if code else [])
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
-        acct = ig_account()
-        if acct:
-            IG.relogin.set()
-            return {"ok": True, "user": acct}
-        tail = CTRL.sub("", (r.stdout + r.stderr)).strip().splitlines()
-        return {"error": (tail[-1] if tail else "Login failed.")[:300]}
+        code = str(body.get("code", "")).strip()
+        if code:
+            r = IG_LOGIN.step({"op": "code", "code": code})
+        else:
+            user, pw = str(body.get("username", "")).strip().lstrip("@"), str(body.get("password", ""))
+            if not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", user) or not pw:
+                return {"error": "Enter your username and password."}
+            r = IG_LOGIN.step({"op": "login", "username": user, "password": pw}, new=True)
+        if r.get("status") == "success":
+            IG.reconnect()
+            return {"ok": True, "user": r.get("user")}
+        if r.get("status") == "code":
+            return {"need_code": True, "message": r.get("message") or "Enter the code Instagram sent you."}
+        return {"error": CTRL.sub("", str(r.get("error") or "Login failed."))[:300]}
     if action == "ig_logout":
         subprocess.run(["instagram-cli", "auth", "logout"], capture_output=True, text=True, timeout=60)
         IG.stop()
@@ -1181,7 +1272,9 @@ def serve(port=WEB_PORT):
             elif path == "/rooms":
                 rooms_ready.wait(120)
                 err = rooms_state["error"]
-                self.reply({"rooms": (rooms_state["rooms"] or []) + IG.rooms(),
+                self.reply({"rooms": (rooms_state["rooms"] or []) + IG.rooms(), "ig": IG.state(),
+                            "ig_error": "Session expired. Log in again" if getattr(IG, "expired", lambda: False)() else getattr(IG, "error", None),
+                            "ig_installed": bool(shutil.which("instagram-cli")),
                             "error": err and f"Could not read the KakaoTalk chat list. Show the KakaoTalk main window once (Window → Chats), then press ⌘R. ({err})"})
             elif path == "/history":
                 n = max(5, min(50, int(q.get("n") or 30)))  # 실시간 새로고침은 적게 읽음
@@ -1242,7 +1335,10 @@ def serve(port=WEB_PORT):
             if g[0] != "/send" or p not in ("k", "i") or not (room and text):
                 return self.reply({"error": "bad request"}, 400)
             pick = body.get("pick") if isinstance(body.get("pick"), int) and body.get("pick") > 0 else None
+            t0 = time.time()
             err = kakao_send(room, text, pick) if p == "k" else IG.send(room, text)
+            if err:  # 보내기 실패만 web.log에 남김(내용·방 이름 없이)
+                print(f"{datetime.now():%m-%d %H:%M:%S} send failed p={p} {time.time() - t0:.1f}s: {err}", flush=True)
             self.reply({"error": err} if err else {"ok": True})
 
         def upload(self, q, n):
@@ -1430,6 +1526,9 @@ class DemoInstagram:
         self.on_message = self.on_inbox = lambda *a: None
         self.relogin = threading.Event()
 
+    def state(self):
+        return "ok"
+
     def start(self):
         pass
 
@@ -1471,7 +1570,8 @@ def demo():
     globals().update(kakao_history=history, kakao_send=send, kakao_send_file=send_file, IG=DemoInstagram(),
                      kakao_top=lambda n=8, wait=True: ([], "demo"), kakao_tail=lambda emit: None, kakao_changes=lambda cb: None,
                      perm_status=lambda group=None: status, apply_hide_kakao=lambda on: None,
-                     setup_action=lambda body: {"ok": True, "user": "alex.codes"})
+                     setup_action=lambda body: ({"need_code": True, "message": "Enter the code from your authenticator app (or an 8-digit backup code)."}
+                                                if body.get("action") == "ig_login" and not body.get("code") else {"ok": True, "user": "alex.codes"}))
     if not SETTINGS_FILE.exists():
         for k, v in (("profile_name", "Alex Kim"), ("profile_plan", "Pro"), ("onboarded", True)):
             set_setting(k, v)
@@ -1596,7 +1696,7 @@ def selftest():
     if shutil.which("node"):
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
             f.write(page[page.index("<script>") + 8:page.rindex("</script>")])
-        for js in (f.name, str(IGD_JS)):
+        for js in (f.name, str(IGD_JS), str(IgLogin.JS)):
             r = subprocess.run(["node", "--check", js], capture_output=True, text=True)
             assert r.returncode == 0, r.stderr[-500:]
         os.unlink(f.name)

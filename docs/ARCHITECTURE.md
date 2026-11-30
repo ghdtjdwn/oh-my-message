@@ -12,7 +12,7 @@
    │     notif-watch(알림 센터 DB, 1초) ─ 다른 방 새 메시지: 방 번호(chat_id)로 방을 찾아 맨 위로·안 읽음
    └─ 인스타 ── helpers/igd.mjs(상주 도우미: instagram-cli의 InstagramClient를 로그인해 둠)
          받은편지함·읽기·보내기(JSON 한 줄 요청/응답) + 실시간(MQTT) 새 메시지 이벤트
-         로그인·로그아웃만 instagram-cli 명령. 사진·동영상: helpers/igmedia.mjs(실험 기능)
+         로그인: helpers/iglogin.mjs(코드 단계 사이 클라이언트 유지, 성공 후 실제 호출로 검증). 로그아웃만 instagram-cli 명령. 사진·동영상: helpers/igmedia.mjs(실험 기능)
 ```
 
 터미널 모드(`omm`, `omm tail`, `omm repl`)는 서버 없이 instagram-cli·openkakao 명령을 직접 씀.
@@ -38,4 +38,4 @@
 - 서버는 127.0.0.1에만 열림. Host 헤더 검사(DNS rebinding 차단) + 토큰(다른 웹사이트의 요청 차단). 토큰은 `~/.cache/oh-my-message/token`(0600).
 - 대화 내용은 디스크에 저장하지 않음(서버·화면 메모리에만). 저장하는 것은 방 목록(`rooms.json`, 미리보기 없음)과 알림 방 번호→방 이름(`kakao-chat-ids.json`). 보낼 파일은 보내는 동안만 `uploads/` 임시 폴더에 두고 지움.
 - 상대가 보낸 텍스트는 화면에서 textContent로만 그림(HTML 주입 없음). 터미널 모드는 제어 문자를 지움.
-- 인스타 로그인은 instagram-cli 비대화형 로그인을 씀: 로그인하는 동안 비밀번호가 실행 인자로 같은 Mac의 `ps`에 보일 수 있음. 저장하지 않음.
+- 인스타 비밀번호는 iglogin.mjs에 표준 입력으로만 넘김(실행 인자에 없음). 저장하지 않음. 연결됨 표시는 상주 도우미가 실제로 받은편지함을 받았을 때만.

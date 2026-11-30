@@ -48,7 +48,7 @@ The walkthrough runs once and checks each step live. You can pick English or 한
 |---|---|
 | **Permissions** | Turn on two permissions for **oh-my-message Agent**. Accessibility lets it read and send KakaoTalk messages, and Full Disk Access lets it see new-message notifications. It opens System Settings and a Finder window to drag the agent from. |
 | **KakaoTalk** | Checks that KakaoTalk is running and signed in. One button sets KakaoTalk to show on all desktops. |
-| **Instagram** (optional) | Log in with your username and password. The password is not stored. |
+| **Instagram** (optional) | Log in with your username and password. If Instagram asks, enter the code from your authenticator app, SMS, a backup code or an email security code right there. The password is not stored. |
 | **Look** | Pick Claude Code, Claude or ChatGPT. |
 
 You can reopen it later from **Settings → Tutorial**.
