@@ -37,10 +37,16 @@ async function inbox() {
   });
 }
 
-const text = m => m.itemType === "text" ? m.text
-  : m.itemType === "link" ? (m.link?.url || m.text || "[link]")
-  : m.itemType === "media" ? (m.media?.video_versions ? "[video]" : "[photo]")
-  : (m.text || `[${m.itemType}]`);
+// instagram-cli가 "[Unsupported Type: xma_clip]"처럼 두는 공유 메시지는 종류만(화면이 "릴스" 등으로 보여 줌)
+const KIND = {xma_clip: "reel", clip: "reel", xma_reel_share: "reel", reel_share: "reel", xma_media_share: "post", media_share: "post",
+              xma_story_share: "story", story_share: "story", xma_profile: "profile", profile: "profile", voice_media: "voice",
+              animated_media: "gif", raven_media: "photo"};
+const shared = s => { const u = /^\[Unsupported Type: (\w+)\]$/.exec(s || ""); return u && `[${KIND[u[1]] || "attachment"}]`; };
+const text = m => shared(m.text)
+  || (m.itemType === "text" ? m.text
+    : m.itemType === "link" ? (m.link?.url || m.text || "[link]")
+    : m.itemType === "media" ? (m.media?.video_versions ? "[video]" : "[photo]")
+    : (m.text || `[${m.itemType}]`));
 const norm = m => ({id: m.id, ts: new Date(m.timestamp).toISOString(), me: !!m.isOutgoing,
                     from: m.isOutgoing ? null : client.userCache.get(String(m.userId)) ?? m.username, msg: text(m)});
 

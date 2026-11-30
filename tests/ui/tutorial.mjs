@@ -19,6 +19,8 @@ await send("Page.navigate", {url}); await sleep(1200);
 await js(`api("/settings", {tutorial_done: false})`); await send("Page.reload"); await sleep(1500);  // 처음 실행 상태로
 let s = await state();
 ok(s.open && s.step === 0, "opens on first launch at step 1");
+// 화면 배치: 사이드바와 대화 영역이 위아래로 쌓이지 않고 나란히(머리 태그가 깨지면 무너짐)
+ok(await js(`(() => { const a = $("side").getBoundingClientRect(), m = $("main").getBoundingClientRect(); return a.top < 5 && m.top < 5 && a.right <= m.left + 1 && m.right >= innerWidth - 1; })()`), "sidebar and chat sit side by side");
 await shot("tour-1-welcome");
 const seen = [s.title];
 for (let i = 1; i < 6; i++) {

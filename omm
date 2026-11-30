@@ -1579,6 +1579,19 @@ def selftest():
     assert (room, pick, remember) == ("a", 1, None)
     # 화면 JS와 인스타 도우미 문법(node가 있을 때)
     page = PAGE_FILE.read_text()
+    # <head>에는 정해진 태그만(속성 따옴표가 깨지면 찌꺼기가 생겨 화면 배치가 무너짐)
+    from html.parser import HTMLParser
+
+    class Head(HTMLParser):
+        tags, done = [], False
+
+        def handle_starttag(self, tag, attrs):
+            if not self.done:
+                self.tags.append(tag)
+                self.done = tag == "body"
+    h = Head()
+    h.feed(page[:page.index("<body")] + "<body>")
+    assert set(h.tags) <= {"html", "head", "meta", "title", "link", "style", "body"}, h.tags
     assert all(k in page for k in ("__TOKEN__", "__NAME__", "__INITIAL__", "__PLAN__", "__LANG__"))
     if shutil.which("node"):
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:

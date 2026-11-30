@@ -1,44 +1,34 @@
-<p align="center"><b>English</b> · <a href="README.ko.md">한국어</a></p>
+<p align="center"><b>한국어</b> · <a href="README.en.md">English</a></p>
 
-# oh-my-message
+<p align="center"><img src="docs/images/icon.png" width="96" alt="oh-my-message 아이콘"></p>
+<h1 align="center">oh-my-message</h1>
 
-Read and answer your **KakaoTalk** chats and **Instagram DMs** in a macOS window that looks like an AI app: Claude Code, Claude or ChatGPT. At a glance it looks like you're working with an AI. It is actually your messenger.
+<p align="center">카카오톡과 인스타그램 DM을 <b>AI 앱처럼 보이는 창</b>에서 쓰는 macOS 앱<br>
+Claude Code · Claude · ChatGPT 세 가지 디자인 · 영어/한국어</p>
 
-![oh-my-message in the Claude Code look, showing a KakaoTalk group chat](docs/images/hero.png)
+<p align="center"><img src="docs/images/hero-ko.png" alt="Claude Code 디자인으로 카카오톡 단톡방을 연 화면" width="860"></p>
 
 > [!WARNING]
-> oh-my-message is an independent, unofficial project. It is not affiliated with or endorsed by Kakao, Meta (Instagram), Anthropic or OpenAI.
-> - **KakaoTalk:** oh-my-message drives the official KakaoTalk app through macOS Accessibility.
-> - **Instagram:** Instagram DMs go through an unofficial API (via [instagram-cli](https://github.com/supreme-gg-gg/instagram-cli)). Instagram may ask you to verify your account.
+> 개인이 만든 비공식 프로젝트입니다. 카카오, Meta(인스타그램), Anthropic, OpenAI와 관계가 없고 이들의 보증을 받지 않았습니다.
+> - **카카오톡:** macOS 손쉬운 사용 기능으로 공식 카카오톡 앱을 조작합니다.
+> - **인스타그램:** DM은 [instagram-cli](https://github.com/supreme-gg-gg/instagram-cli)를 통해 비공식 API를 쓰므로, 인스타그램이 계정 인증을 요청할 수 있습니다.
 >
-> Follow your company's rules and the services' terms. You use it at your own risk.
+> 회사 규정과 각 서비스 약관을 지키세요. 사용에 따른 책임은 사용자에게 있습니다.
 
-## What makes it different
+## 왜 만들었나요
 
-Tools nearby either hide your windows when someone walks by, or put a messenger in a terminal. oh-my-message keeps your real messengers working and changes only how they look:
+회사에서 카톡이나 DM 하나 확인하려고 메신저 창을 열면, 노란 말풍선이 화면 가득 뜹니다. 누가 지나가면 괜히 창을 내리게 되죠. 반대로 Claude나 ChatGPT 창은 하루 종일 띄워 둬도 아무도 신경 쓰지 않습니다.
 
-- **Your real accounts, no new login for KakaoTalk.** It uses the KakaoTalk app you already have signed in. There is no protocol reimplementation and no database decryption.
-- **Two messengers, one window.** KakaoTalk chats and Instagram DMs sit in the same sidebar.
-- **A full chat client, not a viewer.** Messages arrive in real time. You can send text, photos, videos and any file, with a preview before sending.
-- **Three looks, two languages.** Claude Code, Claude and ChatGPT looks follow your Mac's light or dark mode, and a slider makes the window see-through. The interface comes in English and Korean, and the Korean text matches each app's own Korean UI.
-- **Nothing leaves your Mac.** The server listens on `127.0.0.1` only, and message contents are never written to disk.
+그래서 **메신저는 그대로 쓰고, 겉모습만 AI 앱으로** 바꿨습니다.
 
-| Claude look (light) | ChatGPT look (light) |
-|---|---|
-| ![Claude look with an Instagram DM](docs/images/look-claude.png) | ![ChatGPT look with a KakaoTalk chat](docs/images/look-chatgpt.png) |
+- **진짜로 대화합니다.** 창을 숨기기만 하는 "보스 키" 앱과 다르게, 메시지가 실시간으로 오고 바로 답할 수 있습니다.
+- **카톡과 인스타가 한 창에.** 메신저 두 개를 오가지 않아도 됩니다.
+- **새로 로그인할 필요 없음.** 지금 로그인돼 있는 카카오톡 앱을 그대로 씁니다.
+- **내 Mac 밖으로 나가지 않음.** 서버는 `127.0.0.1`에서만 열리고, 대화 내용은 디스크에 저장하지 않습니다.
 
-Screenshots use made-up chats from the built-in demo mode.
+## 어떻게 쓰나요
 
-## Requirements
-
-- macOS 13 or later
-- [KakaoTalk for Mac](https://apps.apple.com/app/id869223134), signed in. English or Korean UI both work.
-- [Homebrew](https://brew.sh) and Xcode Command Line Tools (`xcode-select --install`)
-- An Instagram account (optional)
-
-oh-my-message builds from source: the install script compiles a patched [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli) with Rust (installed through Homebrew if missing) and the two small macOS apps with Swift. It takes a few minutes the first time.
-
-## Install
+### 1. 설치
 
 ```sh
 git clone https://github.com/ghdtjdwn/oh-my-message.git
@@ -46,81 +36,130 @@ cd oh-my-message
 ./scripts/install.sh
 ```
 
-The script checks what's missing, builds everything, links the `omm` command into `~/.local/bin` and opens the app from `~/Applications`. Keep the folder: the app runs from it.
+설치 스크립트가 빠진 도구를 확인하고 모두 빌드한 뒤, 앱(`~/Applications/oh-my-message.app`)을 엽니다. 처음에는 몇 분 걸립니다. 앱이 이 폴더에서 실행되므로 폴더를 지우지 마세요.
 
-## First launch
+### 2. 처음 실행: 1분짜리 안내
 
-A short tutorial runs once and checks each step live. You can pick English or 한국어 on its first screen.
+<img src="docs/images/tutorial-ko.png" alt="첫 실행 튜토리얼" width="860">
 
-![First-run tutorial](docs/images/tutorial.png)
+처음 한 번만 안내가 나오고, 단계마다 상태를 실시간으로 확인합니다. 첫 화면에서 English와 한국어 중 고를 수 있습니다.
 
-1. **Permissions.** Turn these on for **oh-my-message Agent**, the background helper that holds the permissions so app updates don't reset them.
-   - **Accessibility** (System Settings → Privacy & Security → Accessibility) lets it read and send messages in the KakaoTalk app.
-   - **Full Disk Access** (System Settings → Privacy & Security → Full Disk Access) lets it see KakaoTalk notifications, so new messages show up at once. The tutorial opens both panes, and a Finder window you can drag the agent from.
-2. **KakaoTalk.** The tutorial checks that KakaoTalk is running and signed in. It can also set KakaoTalk to show on all desktops, which restarts the Dock once. Hiding KakaoTalk's own windows is on by default.
-3. **Instagram (optional).** Log in with your username and password (and a two-factor code if asked). The password goes to instagram-cli once and is not stored by oh-my-message.
-4. **Look.** Pick Claude Code, Claude or ChatGPT.
+| 단계 | 하는 일 |
+|---|---|
+| **권한** | **oh-my-message Agent**에 두 권한을 켭니다. 손쉬운 사용으로 카톡 메시지를 읽고 보내고, 전체 디스크 접근으로 새 메시지 알림을 봅니다. 시스템 설정 화면과 에이전트를 끌어다 넣을 Finder 창을 열어 줍니다. |
+| **카카오톡** | 카카오톡이 켜져 있고 로그인돼 있는지 확인합니다. "모든 데스크톱에 표시"도 버튼 하나로 켭니다. |
+| **인스타그램** (선택) | 사용자 이름과 비밀번호로 로그인합니다. 비밀번호는 저장하지 않습니다. |
+| **디자인** | Claude Code, Claude, ChatGPT 중에서 고릅니다. |
 
-You can reopen the tutorial any time from **Settings → Tutorial**.
+나중에 **설정 → 튜토리얼**에서 다시 볼 수 있습니다.
 
-## Using it
+### 3. 디자인 고르기
 
-- **Sidebar.** Instagram DMs are listed first, then KakaoTalk chats. In the Claude Code look, **Search** shows only KakaoTalk and **Artifacts** shows only Instagram; the other looks use their own names for the same two buttons.
-- **Send.** Press <kbd>Return</kbd> to send and <kbd>Shift</kbd>+<kbd>Return</kbd> for a new line. Drop, paste or use **+** to attach photos, videos and files. A preview shows before sending.
-- **Settings** (top right). Connection status with fix-it buttons, look, language, profile name, KakaoTalk window hiding and experiments. The slider next to it sets window opacity.
-- **Use KakaoTalk itself.** Click KakaoTalk in the Dock or press <kbd>⌘</kbd><kbd>Tab</kbd>. Its windows come back where they were and hide again when you return.
-- <kbd>⌘</kbd><kbd>\</kbd> collapses the sidebar. Drag the top bar to move the window, and double-click it to zoom.
-- **Instagram photos and videos** are an experimental opt-in in Settings. Instagram retired the upload endpoint instagram-cli uses, so this sends media through a newer unofficial flow. The switch explains the risk before it turns on.
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/images/hero-ko.png" alt="Claude Code 디자인"><br><b>Claude Code</b><br><sub>코딩 앱처럼</sub></td>
+    <td width="33%" align="center"><img src="docs/images/look-claude-ko.png" alt="Claude 디자인"><br><b>Claude</b><br><sub>따뜻한 색, 세리프 글꼴</sub></td>
+    <td width="33%" align="center"><img src="docs/images/look-chatgpt-ko.png" alt="ChatGPT 디자인"><br><b>ChatGPT</b><br><sub>깔끔하고 단정하게</sub></td>
+  </tr>
+</table>
 
-## How it works
+세 디자인 모두 Mac의 밝게/어둡게 설정을 따릅니다. 한국어로 바꾸면 각 앱의 실제 한국어 문구(예: "새 채팅", "무엇이든 물어보세요")가 그대로 나옵니다.
+
+### 4. 대화하기
+
+- **방 고르기.** 사이드바에 인스타그램 DM, 그 아래 카카오톡 채팅이 있습니다. Claude Code 디자인에서는 **검색**을 누르면 카톡만, **아티팩트**를 누르면 인스타만 보입니다.
+- **보내기.** <kbd>Return</kbd>으로 보내고 <kbd>Shift</kbd>+<kbd>Return</kbd>으로 줄을 바꿉니다.
+- **파일 보내기.** 사진·동영상·파일을 끌어 놓거나 붙여넣거나 **+**로 고르면, 미리보기를 보고 보낼 수 있습니다.
+- **카톡을 직접 쓰고 싶을 때.** Dock에서 카카오톡을 누르세요. 숨겨 둔 카톡 창이 원래 자리로 돌아왔다가, 여기로 돌아오면 다시 숨습니다.
+- **창 다루기.** <kbd>⌘</kbd><kbd>\</kbd>로 사이드바를 접고, 위쪽 막대를 끌어 창을 옮깁니다. 오른쪽 위 슬라이더로 창을 투명하게 만들 수 있습니다.
+
+### 5. 설정
+
+<img src="docs/images/settings-ko.png" alt="설정 패널" width="860">
+
+오른쪽 위 버튼을 누르면 설정 패널이 열립니다.
+- **연결:** 카카오톡, 권한, 인스타그램 상태를 한눈에 보여 주고, 문제가 있으면 그 자리에서 고치는 버튼이 나옵니다.
+- **그 밖의 설정:** 디자인, 언어, 프로필 이름, 카카오톡 창 숨기기를 바꿀 수 있습니다.
+- **실험 기능:** 인스타그램 사진·동영상 전송은 실험 기능이라 따로 켭니다. 켜기 전에 위험을 설명하고 동의를 받습니다.
+
+## 필요한 것
+
+- macOS 13 이상
+- 로그인한 [Mac용 카카오톡](https://apps.apple.com/app/id869223134). 영어 UI와 한국어 UI 모두 됩니다.
+- [Homebrew](https://brew.sh), Xcode Command Line Tools(`xcode-select --install`)
+- 인스타그램 계정(선택)
+
+설치 스크립트는 패치한 [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli)를 Rust로 빌드합니다. Rust가 없으면 Homebrew로 설치합니다. 작은 macOS 앱 두 개는 Swift로 빌드합니다.
+
+## 동작 방식
 
 ```
-oh-my-message.app (WKWebView) ──127.0.0.1:8765──▶ omm serve  (started and kept alive by oh-my-message Agent)
-                                                   ├─ KakaoTalk: patched openkakao-cli ─▶ KakaoTalk app via Accessibility
-                                                   │             kakao-axwatch: watches open chats for new rows
-                                                   │             Notification Center: new messages in other chats
-                                                   └─ Instagram: igd.mjs, a logged-in instagram-cli client kept running
+oh-my-message.app (WKWebView) ──127.0.0.1:8765──▶ omm serve  (oh-my-message Agent가 띄우고 지킴)
+                                                   ├─ 카카오톡: 패치한 openkakao-cli ─▶ 손쉬운 사용으로 카카오톡 앱 조작
+                                                   │            kakao-axwatch: 열린 채팅창의 새 메시지 감시
+                                                   │            알림 센터: 다른 방의 새 메시지
+                                                   └─ 인스타그램: igd.mjs, 로그인한 instagram-cli 클라이언트를 계속 띄워 둠
 ```
 
-What it does:
-- It reads KakaoTalk chats from the app's on-screen interface and sends by typing into KakaoTalk's own window. KakaoTalk's windows stay off-screen while you use oh-my-message.
-- It reads KakaoTalk notifications from Notification Center to learn which chat a new message is in.
-- It keeps one instagram-cli session open for Instagram.
+| 하는 일 | 하지 않는 일 |
+|---|---|
+| 카카오톡 앱 화면에서 대화를 읽고, 카톡 창에 직접 입력해서 보냅니다. 쓰는 동안 카톡 창은 화면 밖에 둡니다. | 카카오톡 서버에 로그인하거나, 프로토콜을 다시 구현하거나, 데이터베이스를 복호화하지 않습니다. |
+| 알림 센터의 카톡 알림으로 어느 방에 새 메시지가 왔는지 압니다. | 메시지 내용을 디스크에 저장하지 않습니다(방 목록과 알림 방 번호만 `~/.cache/oh-my-message`에 둡니다). |
+| 인스타그램은 instagram-cli 세션 하나를 열어 두고 씁니다. | 카카오톡과 인스타그램 말고 다른 곳으로 아무것도 보내지 않습니다. |
 
-What it does not do:
-- It does not log in to KakaoTalk servers, reimplement its protocol or decrypt its database.
-- It does not save message contents to disk. Only the chat list and notification chat IDs are cached in `~/.cache/oh-my-message`.
-- It does not send anything anywhere except to KakaoTalk and Instagram themselves.
+더 자세한 구조는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)에 있습니다.
 
-More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+## 문제 해결
 
-## Troubleshooting
+<details>
+<summary><b>권한을 켰는데 계속 없다고 나와요</b></summary>
 
-- **"Accessibility" or "Full Disk Access" still shows as missing.** Make sure the switch is on for **oh-my-message Agent**, not for the app or your terminal. If you rebuilt the agent, macOS treats it as a new app: remove it from the list with the minus button, then add it again.
-- **KakaoTalk stops working when the window is full screen.** A full-screen window gets its own desktop, and KakaoTalk's windows aren't there. That's why the green button maximizes the window instead.
-- **A KakaoTalk window flashes for a moment.** The first time you open a chat, KakaoTalk shows its new window briefly before it is moved off-screen. Chats you've opened before don't flash.
-- **Two chats have the same name.** They are listed separately, with the member count for group chats. Pick the one you want; oh-my-message keeps only that chat's window open.
-- **Instagram asks you to verify your account.** Verify it in the Instagram app, then log in again from Settings.
+**oh-my-message Agent**에 켰는지 확인하세요. 앱이나 터미널에 켜면 안 됩니다. 에이전트를 다시 빌드했다면 macOS는 새 앱으로 봅니다. 목록에서 − 버튼으로 지운 뒤 다시 넣으세요.
+</details>
 
-## Update and uninstall
+<details>
+<summary><b>창을 전체 화면으로 하면 카카오톡이 안 돼요</b></summary>
+
+전체 화면 창은 별도 데스크톱이 되는데, 그곳에는 카카오톡 창이 없습니다. 그래서 초록 버튼은 전체 화면 대신 최대화로 동작합니다.
+</details>
+
+<details>
+<summary><b>카카오톡 창이 잠깐 보였다 사라져요</b></summary>
+
+어떤 방을 처음 열 때, 카카오톡이 새 창을 잠깐 띄운 뒤 화면 밖으로 옮겨집니다. 한 번 연 방은 다시 뜨지 않습니다.
+</details>
+
+<details>
+<summary><b>이름이 같은 방이 두 개예요</b></summary>
+
+목록에 따로 나오고, 단톡방에는 인원 수가 붙습니다. 원하는 방을 고르면 그 방의 창만 열어 둡니다.
+</details>
+
+<details>
+<summary><b>인스타그램이 계정 인증을 요청해요</b></summary>
+
+인스타그램 앱에서 인증한 뒤 설정에서 다시 로그인하세요.
+</details>
+
+## 업데이트와 제거
 
 ```sh
-git pull && ./scripts/install.sh     # update
-./scripts/uninstall.sh               # remove the apps, the omm command, settings and caches
+git pull && ./scripts/install.sh     # 업데이트
+./scripts/uninstall.sh               # 앱, omm 명령, 설정, 캐시 제거
 ```
 
-## Development
+## 개발
 
-`./omm demo` starts a server with made-up chats on port 8766, which is handy for UI work and screenshots (`scripts/readme-shots.sh`). Run `./omm selftest`, then see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the UI tests.
+`./omm demo`를 실행하면 가짜 대화로 채운 서버가 8766 포트에 뜹니다. 화면 작업과 스크린샷(`scripts/readme-shots.sh`)에 씁니다. 이 README의 사진도 모두 이 데모 데이터입니다. 점검은 `./omm selftest`로 하고, 화면 시험은 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)를 보세요.
 
-## Credits
+## 만든 바탕
 
-- [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli) (MIT) drives KakaoTalk. oh-my-message builds it with the patches in `patches/openkakao-cli`.
-- [instagram-cli](https://github.com/supreme-gg-gg/instagram-cli) (MIT) handles the Instagram login and client.
-- The experimental Instagram media upload follows the flow documented by [instagrapi](https://github.com/subzeroid/instagrapi).
+- [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli)(MIT): 카카오톡을 조작합니다. `patches/openkakao-cli`의 패치를 적용해 빌드합니다.
+- [instagram-cli](https://github.com/supreme-gg-gg/instagram-cli)(MIT): 인스타그램 로그인과 클라이언트를 맡습니다.
+- 인스타그램 사진·동영상 업로드(실험 기능)는 [instagrapi](https://github.com/subzeroid/instagrapi)가 정리한 방식을 따릅니다.
 
-KakaoTalk is a trademark of Kakao Corp. Instagram is a trademark of Meta Platforms, Inc. Claude and Claude Code are trademarks of Anthropic, PBC. ChatGPT is a trademark of OpenAI. They are named here only to describe what oh-my-message works with or looks like.
+카카오톡은 Kakao Corp., 인스타그램은 Meta Platforms, Inc., Claude와 Claude Code는 Anthropic, PBC, ChatGPT는 OpenAI의 상표입니다. 여기서는 oh-my-message가 함께 쓰거나 본뜬 대상을 설명하려고 이름만 씁니다.
 
-## License
+## 라이선스
 
 [MIT](LICENSE)

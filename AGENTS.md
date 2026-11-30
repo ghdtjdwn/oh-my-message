@@ -1,7 +1,7 @@
 # oh-my-message — 작업 안내 (사람·에이전트 공통)
 
 카카오톡과 인스타그램 DM을 Claude Code / Claude / ChatGPT 모양 창에서 주고받는 macOS 도구. 서비스 이름 oh-my-message, 명령 `omm`.
-사용자 문서는 README.md(영어)·README.ko.md(한국어). 이 파일은 코드를 고치는 사람·에이전트용 안내다.
+사용자 문서는 README.md(한국어)·README.en.md(영어). 이 파일은 코드를 고치는 사람·에이전트용 안내다.
 
 ## 구조
 

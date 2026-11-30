@@ -1,0 +1,165 @@
+<p align="center"><a href="README.md">한국어</a> · <b>English</b></p>
+
+<p align="center"><img src="docs/images/icon.png" width="96" alt="oh-my-message icon"></p>
+<h1 align="center">oh-my-message</h1>
+
+<p align="center">A macOS app for your KakaoTalk chats and Instagram DMs, in <b>a window that looks like an AI app</b><br>
+Three looks: Claude Code · Claude · ChatGPT · English and Korean</p>
+
+<p align="center"><img src="docs/images/hero.png" alt="oh-my-message in the Claude Code look, showing a KakaoTalk group chat" width="860"></p>
+
+> [!WARNING]
+> oh-my-message is an independent, unofficial project. It is not affiliated with or endorsed by Kakao, Meta (Instagram), Anthropic or OpenAI.
+> - **KakaoTalk:** oh-my-message drives the official KakaoTalk app through macOS Accessibility.
+> - **Instagram:** DMs go through an unofficial API (via [instagram-cli](https://github.com/supreme-gg-gg/instagram-cli)), so Instagram may ask you to verify your account.
+>
+> Follow your company's rules and the services' terms. You use it at your own risk.
+
+## Why
+
+Checking one KakaoTalk message at work means opening a bright yellow messenger window, and you end up hiding it whenever someone walks by. A Claude or ChatGPT window, on the other hand, can stay open all day and nobody looks twice.
+
+So oh-my-message **keeps your messengers and changes only how they look**:
+
+- **You really chat.** Unlike "boss key" apps that only hide windows, messages arrive in real time and you answer right there.
+- **KakaoTalk and Instagram in one window.** You don't have to switch between two messengers.
+- **No new login.** It uses the KakaoTalk app you're already signed in to.
+- **Nothing leaves your Mac.** The server listens on `127.0.0.1` only, and message contents are never written to disk.
+
+## How to use it
+
+### 1. Install
+
+```sh
+git clone https://github.com/ghdtjdwn/oh-my-message.git
+cd oh-my-message
+./scripts/install.sh
+```
+
+The script checks what's missing, builds everything and opens the app (`~/Applications/oh-my-message.app`). The first run takes a few minutes. Keep the folder: the app runs from it.
+
+### 2. First launch: a one-minute walkthrough
+
+<img src="docs/images/tutorial.png" alt="First-run tutorial" width="860">
+
+The walkthrough runs once and checks each step live. You can pick English or 한국어 on its first screen.
+
+| Step | What happens |
+|---|---|
+| **Permissions** | Turn on two permissions for **oh-my-message Agent**. Accessibility lets it read and send KakaoTalk messages, and Full Disk Access lets it see new-message notifications. It opens System Settings and a Finder window to drag the agent from. |
+| **KakaoTalk** | Checks that KakaoTalk is running and signed in. One button sets KakaoTalk to show on all desktops. |
+| **Instagram** (optional) | Log in with your username and password. The password is not stored. |
+| **Look** | Pick Claude Code, Claude or ChatGPT. |
+
+You can reopen it later from **Settings → Tutorial**.
+
+### 3. Pick a look
+
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/images/hero.png" alt="Claude Code look"><br><b>Claude Code</b><br><sub>Like a coding app</sub></td>
+    <td width="33%" align="center"><img src="docs/images/look-claude.png" alt="Claude look"><br><b>Claude</b><br><sub>Warm colors, serif replies</sub></td>
+    <td width="33%" align="center"><img src="docs/images/look-chatgpt.png" alt="ChatGPT look"><br><b>ChatGPT</b><br><sub>Neutral and minimal</sub></td>
+  </tr>
+</table>
+
+All three follow your Mac's light or dark mode. In Korean, each look uses its app's own Korean wording.
+
+### 4. Chat
+
+- **Pick a chat.** The sidebar lists Instagram DMs, then KakaoTalk chats. In the Claude Code look, **Search** shows only KakaoTalk and **Artifacts** shows only Instagram.
+- **Send.** Press <kbd>Return</kbd> to send and <kbd>Shift</kbd>+<kbd>Return</kbd> for a new line.
+- **Send files.** Drop, paste or use **+** to attach photos, videos and files. A preview shows before sending.
+- **Use KakaoTalk itself.** Click KakaoTalk in the Dock. Its hidden windows come back where they were, and hide again when you return here.
+- **The window.** <kbd>⌘</kbd><kbd>\</kbd> collapses the sidebar, and you drag the top bar to move the window. The slider at the top right makes the window see-through.
+
+### 5. Settings
+
+<img src="docs/images/settings.png" alt="Settings panel" width="860">
+
+The button at the top right opens Settings:
+- **Connections** shows the status of KakaoTalk, the permissions and Instagram, with a fix-it button next to anything that isn't ready.
+- **Other settings:** look, language, profile name and KakaoTalk window hiding.
+- **Experimental:** sending Instagram photos and videos is a separate opt-in. It explains the risk before it turns on.
+
+## Requirements
+
+- macOS 13 or later
+- [KakaoTalk for Mac](https://apps.apple.com/app/id869223134), signed in. English or Korean UI both work.
+- [Homebrew](https://brew.sh) and Xcode Command Line Tools (`xcode-select --install`)
+- An Instagram account (optional)
+
+The install script builds a patched [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli) with Rust (installed through Homebrew if missing). It also builds two small macOS apps with Swift.
+
+## How it works
+
+```
+oh-my-message.app (WKWebView) ──127.0.0.1:8765──▶ omm serve  (started and kept alive by oh-my-message Agent)
+                                                   ├─ KakaoTalk: patched openkakao-cli ─▶ KakaoTalk app via Accessibility
+                                                   │             kakao-axwatch: watches open chats for new rows
+                                                   │             Notification Center: new messages in other chats
+                                                   └─ Instagram: igd.mjs, a logged-in instagram-cli client kept running
+```
+
+| What it does | What it does not do |
+|---|---|
+| Reads chats from the KakaoTalk app's interface and sends by typing into KakaoTalk's own window. KakaoTalk's windows stay off-screen while you use it. | Log in to KakaoTalk servers, reimplement its protocol or decrypt its database. |
+| Reads KakaoTalk notifications to learn which chat a new message is in. | Save message contents to disk (only the chat list and notification chat IDs are kept in `~/.cache/oh-my-message`). |
+| Keeps one instagram-cli session open for Instagram. | Send anything anywhere except to KakaoTalk and Instagram themselves. |
+
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Troubleshooting
+
+<details>
+<summary><b>Accessibility or Full Disk Access still shows as missing</b></summary>
+
+Make sure the switch is on for **oh-my-message Agent**, not for the app or your terminal. If you rebuilt the agent, macOS treats it as a new app: remove it from the list with the minus button, then add it again.
+</details>
+
+<details>
+<summary><b>KakaoTalk stops working when the window is full screen</b></summary>
+
+A full-screen window gets its own desktop, and KakaoTalk's windows aren't there. That's why the green button maximizes the window instead.
+</details>
+
+<details>
+<summary><b>A KakaoTalk window flashes for a moment</b></summary>
+
+The first time you open a chat, KakaoTalk shows its new window briefly before it is moved off-screen. Chats you've opened before don't flash.
+</details>
+
+<details>
+<summary><b>Two chats have the same name</b></summary>
+
+They are listed separately, with the member count for group chats. Pick the one you want, and oh-my-message keeps only that chat's window open.
+</details>
+
+<details>
+<summary><b>Instagram asks you to verify your account</b></summary>
+
+Verify it in the Instagram app, then log in again from Settings.
+</details>
+
+## Update and uninstall
+
+```sh
+git pull && ./scripts/install.sh     # update
+./scripts/uninstall.sh               # remove the apps, the omm command, settings and caches
+```
+
+## Development
+
+`./omm demo` starts a server with made-up chats on port 8766, for UI work and screenshots (`scripts/readme-shots.sh`). Every picture in this README comes from that demo data. Run `./omm selftest`, and see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the UI tests.
+
+## Credits
+
+- [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli) (MIT) drives KakaoTalk. oh-my-message builds it with the patches in `patches/openkakao-cli`.
+- [instagram-cli](https://github.com/supreme-gg-gg/instagram-cli) (MIT) handles the Instagram login and client.
+- The experimental Instagram media upload follows the flow documented by [instagrapi](https://github.com/subzeroid/instagrapi).
+
+KakaoTalk is a trademark of Kakao Corp. Instagram is a trademark of Meta Platforms, Inc. Claude and Claude Code are trademarks of Anthropic, PBC. ChatGPT is a trademark of OpenAI. They are named here only to describe what oh-my-message works with or looks like.
+
+## License
+
+[MIT](LICENSE)
