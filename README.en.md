@@ -72,7 +72,7 @@ All three follow your Mac's light or dark mode. In Korean, each look uses its ap
 - **Send files.** Drop, paste or use **+** to attach photos, videos and files. A preview shows before sending.
 - **Use KakaoTalk itself.** Click KakaoTalk in the Dock. Its hidden windows come back where they were, and hide again when you return here.
 - **The window.** <kbd>⌘</kbd><kbd>\</kbd> collapses the sidebar, and you drag the top bar to move the window. The slider at the top right makes the window see-through.
-- **Refresh.** A chat updates by itself when new messages arrive, and while it reads, the design's "generating" indicator shows below the messages. To refresh by hand, click ↻ at the top right; it turns into a check when done.
+- **Refresh.** A chat updates by itself when new messages arrive, and while it reads, the design's "generating" indicator shows below the messages. Below the last message, ↻ shows when the chat was last checked; click it to refresh by hand. It turns into a check when done.
 - **Text size.** <kbd>⌘</kbd><kbd>+</kbd> makes it bigger, <kbd>⌘</kbd><kbd>-</kbd> smaller, <kbd>⌘</kbd><kbd>0</kbd> back to default. It's remembered next time.
 
 ### 5. Settings
