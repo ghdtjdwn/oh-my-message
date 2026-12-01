@@ -580,6 +580,7 @@ def kakao_tail(emit):
     lg = "c.d.gateway.KakaoEventConsumer"
     if not shutil.which(OKC):
         return log("WARN", "consumer-k-1", lg, "openkakao-cli not found, consumer disabled")
+    last_exit = None
     while True:
         p = subprocess.Popen([OKC, "--json", "notif-watch", "--interval", "1"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -594,7 +595,9 @@ def kakao_tail(emit):
             guarded("kakao notification", emit, {"chat_id": ev.get("chat_id"), "title": ev.get("chat_name", ""),
                                                  "text": ev.get("message") or ("[media]" if ev.get("attachment") else "")})
         p.wait()
-        log("WARN", "consumer-k-1", lg, f"stream closed (exit {p.returncode}), reconnecting in 10s")
+        if p.returncode != last_exit:  # 카톡이 꺼져 있으면 10초마다 같은 이유로 끝남: 이유가 바뀔 때만 기록(로그가 하루 1MB씩 늘지 않게)
+            log("WARN", "consumer-k-1", lg, f"stream closed (exit {p.returncode}), reconnecting every 10s")
+            last_exit = p.returncode
         time.sleep(10)
 
 
@@ -1238,6 +1241,64 @@ def resolve_notification(n, rooms, ids, read_top):
     return room, None, group, merged, rid or None
 
 
+class KakaoNotifier:
+    """카톡 알림 → 그 방을 맨 위로 올리고 화면에 알림(판단은 resolve_notification).
+    방 번호를 아는 방(이름이 하나뿐)은 카톡을 건드리지 않으므로 바로 처리하고, 나머지는 줄을 세움:
+    파일 전송(최대 15분)처럼 카톡 조작이 길어도 아는 방 알림은 밀리지 않고, 알림 스트림도 막히지 않음.
+    rooms(): 지금 방 목록, set_rooms(목록), publish(p, room, title, sender, text, pick), ids: 방 번호 → 방 이름,
+    read_top(k): 방 목록 위쪽 k줄(카톡 조작), save_ids(ids): 방 번호 기억을 저장."""
+
+    def __init__(self, rooms, set_rooms, publish, ids, read_top, save_ids=lambda ids: None, pause=time.sleep):
+        self.rooms, self.set_rooms, self.publish, self.ids = rooms, set_rooms, publish, ids
+        self.read_top, self.save_ids, self.pause = read_top, save_ids, pause
+        self.q, self.lock = queue.Queue(), threading.Lock()
+        self.inline = []  # 방금 바로 처리한 알림(시각, 방): 줄 세운 처리가 그 전에 읽은 목록으로 순서를 되돌리지 않게
+
+    def apply(self, n, read_top):
+        """알림 하나를 반영. 찾은 방 이름(못 찾으면 None: 목록 순서·안 읽음 수만 맞춤)."""
+        with self.lock:  # 두 스레드(바로 처리·줄 세운 처리)가 방 목록을 번갈아 고치지 않게
+            room, pick, group, rooms, remember = resolve_notification(n, self.rooms(), self.ids, read_top)
+            if remember:
+                self.ids[remember] = room
+                self.save_ids(self.ids)
+            if rooms is not None:
+                self.set_rooms(rooms)
+            if room:
+                self.publish("k", room, room, n["title"] if group else None, n["text"], pick)
+            return room
+
+    def notified(self, n):
+        room = self.ids.get(str(n.get("chat_id") or ""))
+        if room and sum(r["room"] == room for r in self.rooms()) == 1 and self.apply(n, lambda k: None):
+            self.inline.append((time.time(), room))
+            del self.inline[:-20]
+            return
+        self.q.put(n)
+
+    def work_once(self):
+        """줄 선 알림 한 묶음: 방 목록 위쪽을 한 번 읽어 함께 처리(밀려 있을 때 알림마다 1초씩 읽지 않음)."""
+        batch = [self.q.get()]
+        while not self.q.empty() and len(batch) < 20:
+            batch.append(self.q.get())
+        started = time.time()
+        top = guarded("kakao rooms", self.read_top, 8 + len(batch) - 1)
+        if not top:  # 한 번 실패로 묶음 전체를 잃지 않게
+            self.pause(1)
+            top = guarded("kakao rooms", self.read_top, 8 + len(batch) - 1)
+        for n in batch:
+            guarded("kakao notification", self.apply, n, lambda k: top)
+        newer = [room for t, room in self.inline if t >= started]  # 읽는 사이 온 알림의 방: 읽은 목록보다 새것이므로 다시 맨 위로
+        if newer:
+            with self.lock:
+                rooms = self.rooms()
+                front = [r for name in reversed(newer) for r in rooms if r["room"] == name]
+                self.set_rooms(number_duplicates(front + [r for r in rooms if r not in front]))
+
+    def run(self):
+        while True:
+            self.work_once()
+
+
 def ig_account():
     """로그인된 인스타 계정 이름, 없으면 None."""
     if not shutil.which("instagram-cli"):
@@ -1501,7 +1562,27 @@ def serve(port=WEB_PORT):
             self.end_headers()
             self.wfile.write(b)
 
+        def answer(self, handle):
+            """요청 하나를 처리. 화면이 요청을 끊은 것(시간 초과·방 옮김)은 조용히 넘기고, 그 밖의 예외는 한 줄 기록한 뒤
+            화면이 오류 카드로 보여 줄 수 있게 답함(그냥 끊으면 화면에는 'Load failed'만 뜸)."""
+            try:
+                handle()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as e:  # noqa: BLE001
+                print(f"{datetime.now():%m-%d %H:%M:%S} {self.command} {self.path.split('?')[0]} failed: {type(e).__name__}: {e}", flush=True)
+                try:
+                    self.reply({"error": f"Something went wrong in oh-my-message. Try again.\n{type(e).__name__}: {e}"}, 500)
+                except OSError:
+                    pass
+
         def do_GET(self):
+            self.answer(self.get)
+
+        def do_POST(self):
+            self.answer(self.post)
+
+        def get(self):
             g = self.guard()
             if not g:
                 return
@@ -1561,7 +1642,7 @@ def serve(port=WEB_PORT):
             else:
                 self.reply({"error": "not found"}, 404)
 
-        def do_POST(self):
+        def post(self):
             g = self.guard()
             if not g:
                 return
@@ -1723,52 +1804,8 @@ def serve(port=WEB_PORT):
 
     kakao_ids = load_json(KAKAO_IDS, {})  # 알림의 방 번호 → 방 이름(이름이 하나뿐인 방만)
 
-    notif_q, notif_lock = queue.Queue(), threading.Lock()
-
-    def apply_notification(n, read_top):
-        """카톡 알림 → 그 방을 맨 위로 올리고 알림(판단은 resolve_notification). 찾은 방 이름(못 찾으면 None)."""
-        with notif_lock:  # 두 스레드(바로 처리·줄 세운 처리)가 방 목록을 번갈아 고치지 않게
-            room, pick, group, rooms, remember = resolve_notification(n, rooms_state["rooms"] or [], kakao_ids, read_top)
-            if remember:
-                kakao_ids[remember] = room
-                save_json(KAKAO_IDS, kakao_ids)
-            if rooms is not None:
-                set_rooms(rooms)
-            if room:  # 못 찾았으면 목록 순서·안 읽음 수만 맞춤
-                publish("k", room, room, n["title"] if group else None, n["text"], pick)
-            return room
-
-    def kakao_notified(n):
-        """방 번호를 아는 방(이름이 하나뿐)은 카톡을 건드리지 않으므로 바로 처리. 나머지는 줄을 세움:
-        파일 전송(최대 15분)처럼 카톡 조작이 길어도 아는 방 알림은 밀리지 않고, 알림 스트림도 막히지 않음."""
-        room = kakao_ids.get(str(n.get("chat_id") or ""))
-        if room and sum(r["room"] == room for r in rooms_state["rooms"] or []) == 1 and apply_notification(n, lambda k: None):
-            inline.append((time.time(), room))
-            del inline[:-20]
-            return
-        notif_q.put(n)
-
-    inline = []  # 방금 바로 처리한 알림(시각, 방): 줄 세운 처리가 그 전에 읽은 목록으로 순서를 되돌리지 않게
-
-    def notif_worker():
-        """방 번호를 모르는 알림: 방 목록 위쪽을 읽어 찾음. 밀려 있으면 한 번 읽은 것으로 함께 처리(알림마다 1초씩 읽지 않음)."""
-        while True:
-            batch = [notif_q.get()]
-            while not notif_q.empty() and len(batch) < 20:
-                batch.append(notif_q.get())
-            started = time.time()
-            top = guarded("kakao rooms", lambda: kakao_top(8 + len(batch) - 1)[0])
-            if not top:  # 한 번 실패로 묶음 전체를 잃지 않게
-                time.sleep(1)
-                top = guarded("kakao rooms", lambda: kakao_top(8 + len(batch) - 1)[0])
-            for n in batch:
-                guarded("kakao notification", apply_notification, n, lambda k: top)
-            newer = [room for t, room in inline if t >= started]  # 읽는 사이 온 알림의 방: 읽은 목록보다 새것이므로 다시 맨 위로
-            if newer:
-                with notif_lock:
-                    rooms = rooms_state["rooms"] or []
-                    front = [r for name in reversed(newer) for r in rooms if r["room"] == name]
-                    set_rooms(number_duplicates(front + [r for r in rooms if r not in front]))
+    notifier = KakaoNotifier(lambda: rooms_state["rooms"] or [], set_rooms, publish, kakao_ids,
+                             lambda k: kakao_top(k)[0], lambda ids: save_json(KAKAO_IDS, ids))
 
     signal.signal(signal.SIGTERM, stop_children)
     apply_hide_kakao(bool(setting("hide_kakao", True)))
@@ -1813,7 +1850,7 @@ def serve(port=WEB_PORT):
     IG.on_message = ig_message
     IG.on_inbox = ig_inbox_changed
     IG.start()
-    for f, a in ((rooms_loop, ()), (kakao_tail, (kakao_notified,)), (kakao_changes, (kakao_changed,)), (notif_worker, ())):
+    for f, a in ((rooms_loop, ()), (kakao_tail, (notifier.notified,)), (kakao_changes, (kakao_changed,)), (notifier.run, ())):
         threading.Thread(target=f, args=a, daemon=True).start()
     srv.serve_forever()
 
@@ -2029,6 +2066,64 @@ def selftest():
         assert kakao_recent("r", m("1", "2"), skip=lambda: True) == (None, STALE)
     finally:
         globals()["kakao_history"] = real
+    # 카톡 알림 처리: 아는 방 번호는 카톡을 읽지 않고 바로, 모르는 번호는 줄을 세워 한 번 읽은 목록으로 함께
+    st = {"rooms": number_duplicates([kakao_room({"name": x}) for x in "abcd"]), "pub": [], "reads": [], "pauses": 0}
+    tops = [[{"name": "c", "preview": "yo", "unread": 1}, {"name": "d", "preview": "hey", "unread": 1}, {"name": "a", "preview": "x", "unread": 0}]]
+
+    def fake_top(k):
+        st["reads"].append(k)
+        return tops.pop(0) if len(tops) > 1 else tops[0]
+    nt = KakaoNotifier(lambda: st["rooms"], lambda rooms: st.update(rooms=rooms), lambda *a: st["pub"].append(a[1]), {"1": "a"}, fake_top,
+                       pause=lambda t: st.update(pauses=st["pauses"] + 1))
+    nt.notified({"chat_id": 1, "title": "a", "text": "hi"})
+    assert st["pub"] == ["a"] and st["rooms"][0]["room"] == "a" and st["rooms"][0]["unread"] == 1 and not st["reads"] and nt.q.empty()
+    nt.notified({"chat_id": 3, "title": "c", "text": "yo"})
+    nt.notified({"chat_id": 4, "title": "d", "text": "hey"})
+    assert nt.q.qsize() == 2 and st["pub"] == ["a"]
+    nt.work_once()
+    assert st["reads"] == [9] and st["pub"] == ["a", "c", "d"] and nt.ids == {"1": "a", "3": "c", "4": "d"} and nt.q.empty()
+    nt.notified({"chat_id": 3, "title": "c", "text": "again"})  # 이제 아는 번호: 읽지 않음
+    assert st["reads"] == [9] and st["pub"][-1] == "c" and st["rooms"][0]["room"] == "c"
+    # 위쪽 읽기가 한 번 실패하면 잠깐 쉬고 다시 읽음
+    tops.insert(0, [])
+    nt.notified({"chat_id": 9, "title": "d", "text": "hey"})
+    nt.work_once()
+    assert st["reads"] == [9, 8, 8] and st["pauses"] == 1 and st["pub"][-1] == "d"
+    # 위쪽을 읽는 사이 바로 처리된 방은, 그 전에 읽은 목록 때문에 아래로 밀리지 않고 다시 맨 위로
+    real_top = nt.read_top
+    nt.read_top = lambda k: (nt.notified({"chat_id": 1, "title": "a", "text": "newest"}), real_top(k))[1]
+    nt.notified({"chat_id": 8, "title": "b", "text": "nothing matches"})
+    nt.work_once()
+    assert st["rooms"][0]["room"] == "a", [r["room"] for r in st["rooms"]]
+    # 보는 방 바꾸기와 창 닫기: 기본은 방을 옮길 때 나머지를 모두 닫고, 열어 두기 설정이면 떠날 때 이 앱이 연 방만 닫음
+    real = {k: globals()[k] for k in ("kakao_windows", "setting", "close_others_soon", "KakaoBusy", "AXWATCH")}
+    calls, keep_setting, saved_focus = [], [False], dict(FOCUS, opened=set(FOCUS["opened"]))
+
+    class NoBusy:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return True
+        def __exit__(self, *a): return False
+    try:
+        os.environ.pop("OMM_DEMO", None)
+        globals().update(kakao_windows=lambda *a: calls.append(a), setting=lambda name, default=False: keep_setting[0],
+                         close_others_soon=lambda only_opened=False: kakao_close_others(only_opened), KakaoBusy=NoBusy, AXWATCH=Path(__file__))
+        FOCUS.update(room=False, gen=0, opened=set())
+        g1 = set_focus("A")
+        g2 = set_focus("B")
+        assert g2 == g1 + 1 and calls == [("close-others", "A"), ("close-others", "B")] and FOCUS["room"] == "B"
+        assert set_focus("B") == g2 + 1 and len(calls) == 2  # 같은 방을 다시 열면 번호만 오르고 닫지 않음
+        set_focus(None)
+        assert calls[-1] == ("close-others",)  # 홈·인스타: 모두 닫음
+        del calls[:]
+        keep_setting[0] = True
+        for r in ("A", "B", "C"):
+            set_focus(r)
+        assert not calls and FOCUS["opened"] == {"A", "B", "C"}  # 열어 두기: 옮길 때는 닫지 않음
+        kakao_close_others(only_opened=True)
+        assert sorted(calls) == [("close", "A"), ("close", "B")] and FOCUS["opened"] == {"C"}  # 떠날 때: 연 방만, 보는 방(C)은 두기
+    finally:
+        globals().update(real)
+        FOCUS.update(saved_focus)
     # 인스타 도우미 재시도: 연결이 한 번도 안 되면 간격을 두 배씩(최대 10분), 연결됐다 끊기면 10초, 다시 로그인해야 하면 로그인까지 기다림
     class Stop(Exception):
         pass
