@@ -51,9 +51,9 @@ const norm = m => ({id: m.id, ts: new Date(m.timestamp).toISOString(), me: !!m.i
                     from: m.isOutgoing ? null : client.userCache.get(String(m.userId)) ?? m.username, msg: text(m)});
 
 async function read(thread, limit, seen) {
-  // 한 페이지(10여 개, 오래된 것 → 최신)씩: 모자라면 이전 페이지를 두 번까지 더 읽음
+  // 한 페이지(10여 개, 오래된 것 → 최신)씩: 모자라면 이전 페이지를 더 읽음(맨 위로 올려 더 볼 때 최대 200개)
   let {messages, cursor} = await client.getMessages(thread);
-  for (let i = 0; i < 2 && messages.length < limit && cursor; i++) {
+  for (let i = 0; i < 25 && messages.length < limit && cursor; i++) {
     const older = await client.getMessages(thread, cursor);
     messages = [...older.messages, ...messages];
     cursor = older.cursor;
@@ -71,7 +71,7 @@ async function read(thread, limit, seen) {
 
 const ops = {
   inbox: () => inbox(),
-  read: c => read(c.thread, Math.max(1, Math.min(50, c.limit || 20)), !!c.seen),
+  read: c => read(c.thread, Math.max(1, Math.min(200, c.limit || 20)), !!c.seen),
   send: c => client.sendMessage(c.thread, c.text).then(() => true),
 };
 
