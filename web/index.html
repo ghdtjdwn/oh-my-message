@@ -53,7 +53,11 @@ main:not(.home) #title{color:var(--text)}
 #opener{display:none}
 aside.collapsed ~ main #opener{display:grid}
 .hdr-right{margin-left:auto;display:flex;align-items:center;gap:12px;color:var(--muted)}
-/* 대화 새로 고침 버튼: 읽는 동안 돌고, 끝나면 1.5초 체크 */
+/* 대화 맨 아래 새로 고침 줄(AI 앱의 답변 아래 ↻처럼): 읽는 동안 돌고, 끝나면 1.5초 체크, 옆에 마지막 확인 시각 */
+.reload-row{max-width:820px;margin:-22px auto 0;padding:0 28px 24px;display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--dim)}
+.reload-row .ib{width:28px;height:28px;margin-left:-6px}
+.busy + .reload-row{margin-top:0}
+.busy:has(+ .reload-row){padding-bottom:4px}
 #reload .i-ok,#reload.done .i-re{display:none}
 #reload.done .i-ok{display:block}
 #reload.done{color:var(--accent)}
@@ -329,7 +333,7 @@ body.app aside.collapsed ~ main header{padding-left:84px}
   <header>
     <button class="ib" id="opener" title="Show sidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9 4.5v15"/></svg></button>
     <span id="title">New session</span>
-    <div class="hdr-right"><button class="ib" id="reload" title="Refresh this chat" aria-label="Refresh this chat" hidden><svg class="i-re" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg><svg class="i-ok" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button><span id="whatsnew">What's new</span>
+    <div class="hdr-right"><span id="whatsnew">What's new</span>
       <label class="op-inline" id="opacity" title="Window opacity"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/></svg><input type="range" id="opr" min="30" max="100" step="1" value="100" aria-label="Window opacity"><b id="opv">100%</b></label>
       <button class="ib" id="panelbtn" title="Settings panel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M15 4.5v15"/></svg></button></div>
   </header>
@@ -555,6 +559,7 @@ const KO_PATTERNS = [
   [/^Logged in, but Instagram rejected the session: ([\s\S]*)$/, (m, r) => "로그인은 됐지만 인스타그램이 세션을 거부했습니다: " + r],
   [/^Couldn't check: ([\s\S]*)$/, (m, r) => "확인하지 못했습니다: " + tr(r)],
   [/^Logged in as @(.+)$/, (m, u) => `@${u}(으)로 로그인됨`],
+  [/^Checked (\d+:\d+)$/, (m, t) => `${t} 확인됨`],
   [/^(\d+) of (\d+)$/, (m, a, b) => `${a} / ${b}`],
   [/^Needed to read and send KakaoTalk messages\. Turn on “(.+)”\.$/, (m, a) => `카카오톡 메시지를 읽고 보내는 데 필요합니다. “${a}”을(를) 켜 주세요.`],
   [/^Needed to receive new messages\. Add and turn on “(.+)”\.$/, (m, a) => `새 메시지를 받는 데 필요합니다. “${a}”을(를) 목록에 넣고 켜 주세요.`],
@@ -687,7 +692,8 @@ function drawBusy() {
     let i = 0;
     b.t = setInterval(() => { g.textContent = GLYPHS[++i % GLYPHS.length]; const n = Math.floor((Date.now() - t0) / 1000); if (n) sec.textContent = `(${n}s)`; }, 120);
   }
-  const stick = nearBottom(); $("log").append(b); if (stick) toBottom();
+  const stick = nearBottom(), row = document.querySelector(".reload-row");
+  $("log").insertBefore(b, row && row.parentNode === $("log") ? row : null); if (stick) toBottom();
 }
 // 오류 카드. 서버 안내는 "무슨 일인지. 어떻게 하는지." + (모르는 오류면) 줄바꿈 + 원문. 통째로 번역한 뒤 첫 문장에서 나눔
 function errCard(msg, {label, retry} = {}) {
@@ -790,7 +796,6 @@ function homeView(errText) {
 function goHome(errText) {
   stopPolling(); cur = null; lastFrom = null; refreshError(null);
   api("/focus", {});  // 카톡 채팅창을 모두 닫음
-  $("reload").hidden = true;
   $("main").className = "home"; $("title").textContent = T.homeTitle; $("folder").textContent = "Choose folder";
   $("t").placeholder = T.phHome;
   $("log").replaceChildren(homeView(errText));
@@ -911,7 +916,7 @@ async function refresh(r) {
   if (again) { again = false; setTimeout(() => refresh(r), 50); }
   if (cur !== r) return;
   if (d.error || !d.messages) { refreshError(d.error || "No response.", r); return; }
-  refreshError(null);
+  refreshError(null); stamp();
   applyMessages(r, d.messages);
 }
 
@@ -969,12 +974,11 @@ function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = nu
 async function openRoom(r) {
   cur = r; r.unread = 0; lastFrom = null; shown = [];
   api("/focus", {p: r.p, room: r.room});  // 다른 카톡 채팅창은 닫음
-  $("reload").hidden = false;
   $("main").className = ""; $("title").textContent = r.title; $("folder").textContent = r.title;
   $("t").placeholder = T.phChat;
   drawRooms(); toggle();
   const c = el("div", "col");
-  $("log").replaceChildren(c);
+  $("log").replaceChildren(c, reloadRow());
   let cached = cache.get(key(r));
   const job = busyStart();
   $("t").focus();
@@ -989,7 +993,7 @@ async function openRoom(r) {
   busyEnd(job);
   if (cur !== r) return;
   if (d.error) { if (!cached) { const e = el("div", "msg bot hist"); e.append(errCard(d.error)); c.prepend(e); } else refreshError(d.error, r); return; }
-  refreshError(null);
+  refreshError(null); stamp();
   cache.set(key(r), d.messages);
   if (d.messages.map(sig).join("\n") !== shown.join("\n")) renderHistory(d.messages, r);  // 같으면 다시 그리지 않음
 }
@@ -1095,7 +1099,17 @@ $("send").onclick = send;
 $("attach").onclick = () => $("file").click();
 $("file").onchange = e => { stage([...e.target.files]); e.target.value = ""; };
 $("newchat").onclick = () => goHome();
-$("reload").onclick = async () => {
+function reloadRow() {
+  const row = el("div", "reload-row"), b = el("button", "ib");
+  b.id = "reload"; b.title = "Refresh this chat"; b.setAttribute("aria-label", "Refresh this chat");
+  b.innerHTML = RELOAD_ICONS; b.onclick = reloadNow;
+  row.append(b, el("span", "reload-at"));
+  return row;
+}
+const RELOAD_ICONS = '<svg class="i-re" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg><svg class="i-ok" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+// 마지막으로 대화를 읽어 맞춘 시각(새로 고침마다 바뀜: 최신인지 알 수 있게)
+function stamp() { const t = document.querySelector(".reload-at"); if (t) t.textContent = "Checked " + new Date().toTimeString().slice(0, 5); }
+async function reloadNow() {
   const b = $("reload"), r = cur;
   if (!r || b.classList.contains("on")) return;
   b.classList.remove("done"); b.classList.add("on");
