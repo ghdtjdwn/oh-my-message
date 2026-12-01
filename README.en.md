@@ -149,6 +149,18 @@ Verify it in the Instagram app, then log in again from Settings.
 If that chat's input box in KakaoTalk still holds text you didn't send, oh-my-message won't overwrite it and stops. Click **Move it here and send** next to the error: the leftover text moves into oh-my-message's input box and your message goes out. Or clear or send it in KakaoTalk, then **Retry**.
 </details>
 
+<details>
+<summary><b>An error shows up</b></summary>
+
+Errors show as a card: the bold red line says what happened, the line below says what to do. The original error text is under **Details**; paste it into a bug report if you file one. The most common case is KakaoTalk being closed: open KakaoTalk, check you're signed in, then press **Retry**.
+</details>
+
+<details>
+<summary><b>I can only see a few earlier messages</b></summary>
+
+A chat opens with its latest 30 messages; scroll to the top to load up to 50. KakaoTalk hands over only its latest 50 messages, so look at older ones in KakaoTalk.
+</details>
+
 ## Feedback
 
 Something broken, a feature you want, or a question? Open a [GitHub issue](https://github.com/ghdtjdwn/oh-my-message/issues/new/choose). Every issue is read, and fixes and good ideas go into the next version. You can also open one from **Settings → Feedback** in the app.

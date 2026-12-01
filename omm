@@ -229,26 +229,43 @@ def ig(*args, timeout=60):
 
 # ---------------------------------------------------------------- 메신저 공통
 
-def kakao_hint(err):
-    """새 채팅창 열기는 카톡 메인 창이 지금 보는 데스크톱에 있어야 됨 (openkakao-cli 제약)."""
-    if err and "composer already holds a" in err:
+KAKAO_FAIL = "Something went wrong in KakaoTalk. Press Retry. If it keeps happening, quit and reopen KakaoTalk."
+
+
+def kakao_hint(err, fallback=KAKAO_FAIL):
+    """openkakao 오류 → "무슨 일인지. 어떻게 하는지." 모르는 오류는 fallback + 줄바꿈 + 원문(화면이 원문을 '자세히'로 접어 둠).
+    새 채팅창 열기는 카톡 메인 창이 지금 보는 데스크톱에 있어야 됨 (openkakao-cli 제약)."""
+    if not err:
+        return err
+    if "composer already holds a" in err:
         return DRAFT_ERR
-    if err and "neither 전송 nor Return sent the message" in err:
+    if "neither 전송 nor Return sent the message" in err:
         return "KakaoTalk didn't take the message, so nothing was sent. Try again."
     m = re.search(r"chat name '(.+?)' matches (\d+) chats", err or "")
     if m:
         return (f"KakaoTalk has {m.group(2)} chats named “{m.group(1)}”, so it can't tell which one to open. "
                 "Rename one of them in KakaoTalk (Chatroom Settings → Name, only you see it), then reopen it here.")
-    if err and ("another desktop" in err or "other Space" in err or "chat_window_on_other_space" in err):
+    if ("another desktop" in err or "other Space" in err or "chat_window_on_other_space" in err):
         return "Photos and files need the KakaoTalk chat window on the current desktop. Turn on \"KakaoTalk on all desktops\" in Settings, or close that chat window and send again."
-    if err and "main chat-list window is minimized" in err:
+    if "main chat-list window is minimized" in err:
         return "KakaoTalk's main window is minimized. Click KakaoTalk in the Dock to bring it back, then try again."
-    if err and "Accessibility permission is not granted" in err:
+    if "Accessibility permission is not granted" in err:
         return "Accessibility permission is missing. Open Settings (top right) → Connections → Accessibility."
-    if err and ("context menu" in err or "main chat-list window" in err or "expected menu" in err):
+    if ("context menu" in err or "main chat-list window" in err or "expected menu" in err):
         return ("Could not open this chat: KakaoTalk can only open new chats while its main window is on the current desktop. "
                 "Turn on \"KakaoTalk on all desktops\" in Settings, or open this chat once in KakaoTalk and keep it open.")
-    return err
+    if "is not running" in err:
+        return "KakaoTalk is closed. Open KakaoTalk and make sure you're signed in, then press Retry."
+    if "no additional exact-text bubble appeared" in err or "outcome is uncertain" in err:
+        return ("The message may have been sent, but it didn't show up in time. "
+                "Check the chat in KakaoTalk before sending it again, so it isn't sent twice.")
+    if "timed out after" in err:  # subprocess 시간 초과(원문엔 보낸 글이 들어 있어 보여 주지 않음)
+        return "KakaoTalk didn't respond in time. If it looks frozen, quit and reopen it, then press Retry."
+    if "Failed to decrypt KakaoTalk database" in err or "Is KakaoTalk installed and logged in" in err:
+        return "Couldn't read KakaoTalk. Make sure KakaoTalk is open and signed in, then press Retry."
+    if "chat window did not open" in err:
+        return "KakaoTalk didn't open this chat in time. Press Retry."
+    return f"{fallback}\n{err}"
 
 
 def ensure_allowed(room):
@@ -1331,7 +1348,7 @@ def serve(port=WEB_PORT):
                 self.reply({"rooms": (rooms_state["rooms"] or []) + IG.rooms(), "ig": IG.state(),
                             "ig_error": "Session expired. Log in again" if getattr(IG, "expired", lambda: False)() else getattr(IG, "error", None),
                             "ig_installed": bool(shutil.which("instagram-cli")),
-                            "error": err and f"Could not read the KakaoTalk chat list. Show the KakaoTalk main window once (Window → Chats), then press ⌘R. ({err})"})
+                            "error": kakao_hint(err, "Could not read the KakaoTalk chat list. Show the KakaoTalk main window once (Window → Chats), then press ⌘R.")})
             elif path == "/history":
                 n = max(5, min(50, int(q.get("n") or 30)))  # 실시간 새로고침은 적게 읽음
                 pick = int(q["pick"]) if (q.get("pick") or "").isdigit() else None
@@ -1695,7 +1712,9 @@ def selftest():
     assert ig_new(msgs, "3") == []
     assert clean("a\x1b[2Jb\nc") == "a[2Jb ↵ c"
     assert kakao_hint("the chat-list row's context menu did not appear to Accessibility in time").startswith("Could not open")
-    assert kakao_hint("chat 'x' not found") == "chat 'x' not found"
+    assert kakao_hint("chat 'x' not found") == KAKAO_FAIL + "\nchat 'x' not found"
+    assert kakao_hint("KakaoTalk is not running (`com.kakao.KakaoTalkMac` not found) / Launch it").startswith("KakaoTalk is closed.")
+    assert kakao_hint(None) is None
     # 같은 이름 방 번호·제목
     rs = number_duplicates([kakao_room({"name": "a"}), kakao_room({"name": "b", "members": 3}), kakao_room({"name": "a", "members": 2}),
                             kakao_room({"name": "c"}), kakao_room({"name": "c"})])
