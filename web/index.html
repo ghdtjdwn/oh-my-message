@@ -906,15 +906,15 @@ function overlap(old, now) {
   return 0;
 }
 
-async function refresh(r) {
+async function refresh(r, poll) {  // poll: 놓친 메시지 대비 보조 확인(사용자가 카톡을 직접 쓰는 중이면 서버가 카톡을 건드리지 않음)
   if (cur !== r || document.hidden) return;
   if (refreshing) { again = true; while (refreshing) await new Promise(f => setTimeout(f, 100)); return; }  // 읽는 중에 또 바뀌면 끝나고 한 번 더
   refreshing = true;
   const job = busyStart();
-  const d = await api(hist(r, r.p === "i" ? 10 : 20));  // 인스타는 한 페이지(10여 개)가 0.5초, 두 페이지면 1초
+  const d = await api(hist(r, r.p === "i" ? 10 : 20) + (poll ? "&poll=1" : ""));  // 인스타는 한 페이지(10여 개)가 0.5초, 두 페이지면 1초
   refreshing = false; busyEnd(job);
   if (again) { again = false; setTimeout(() => refresh(r), 50); }
-  if (cur !== r) return;
+  if (cur !== r || d.skipped) return;
   if (d.error || !d.messages) { refreshError(d.error || "No response.", r); return; }
   refreshError(null); stamp();
   applyMessages(r, d.messages);
@@ -968,7 +968,7 @@ function refreshError(msg, r) {
   t.replaceChildren(errCard(msg, {label: "Couldn't update this chat", retry: () => refresh(r)})); t.hidden = false;
 }
 
-function startPolling(r) { stopPolling(); pollTimer = setInterval(() => refresh(r), POLL_MS[r.p] || 5000); }
+function startPolling(r) { stopPolling(); pollTimer = setInterval(() => refresh(r, true), POLL_MS[r.p] || 5000); }
 function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
 
 async function openRoom(r) {
@@ -1124,19 +1124,20 @@ $("searchnav").addEventListener("mousedown", e => { if (e.target !== $("q") || v
 $("artnav").onclick = () => setView("i");
 $("jump").onclick = toBottom;
 $("log").addEventListener("scroll", () => { if (nearBottom()) $("jump").hidden = true; if ($("log").scrollTop < 80) loadOlder(); });
-// 맨 위까지 올리면 이전 대화를 30개씩 더 불러옴(카톡은 ax-read가 주는 최대 50개, 인스타는 200개까지)
+// 맨 위까지 올릴 때마다 이전 대화를 30개씩 더 불러옴(200개까지). 카톡은 서버가 그 창을 위로 올려 더 불러오게 함(older=1)
 let loadingOlder = false;
 async function loadOlder() {
-  const r = cur, l = $("log"), max = r && r.p === "k" ? 50 : 200;
+  const r = cur, l = $("log"), max = 200;
   if (!r || r.full || loadingOlder || !shown.length || shown.length >= max) return;
   loadingOlder = true;
   const want = Math.min(max, shown.length + 30), w = el("div", "loading older");  // 위쪽에 '불러오는 중'
   w.innerHTML = '<span class="spin">' + SPIN + '</span>'; w.append("Loading earlier messages…"); col()?.prepend(w);
-  const d = await api(hist(r, want));
+  const d = await api(hist(r, want) + (r.p === "k" ? "&older=1" : ""));
   loadingOlder = false; w.remove();
   if (cur !== r || !d.messages) return;
+  if (d.messages.length < shown.length) return;  // 창이 다시 열리는 등으로 덜 읽힘: 다음에 다시 시도
   if (d.messages.length < want) r.full = true;  // 더 없음: 다시 묻지 않음
-  if (d.messages.length <= shown.length) return;
+  if (d.messages.length === shown.length) return;
   const fromBottom = l.scrollHeight - l.scrollTop;  // 보던 메시지가 제자리에 있게
   cache.set(key(r), d.messages); renderHistory(d.messages, r, true);
   l.style.scrollBehavior = "auto"; l.scrollTop = l.scrollHeight - fromBottom; l.style.scrollBehavior = "";
@@ -1545,7 +1546,7 @@ es.onmessage = e => {
     if (cur && cur.p === ev.p && cur.room === ev.room && !(cur.pick && ev.pick !== cur.pick)) {
       if (ev.add || ev.messages) pushedAt = Date.now();
       if (ev.add) addMessages(cur, ev.add);
-      else if (ev.messages) { refreshError(null); applyMessages(cur, ev.messages); } else refresh(cur);
+      else if (ev.messages) { refreshError(null); stamp(); applyMessages(cur, ev.messages); } else refresh(cur);
     }
     return;
   }

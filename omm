@@ -58,31 +58,46 @@ def front_app():
 
 
 BUSY_FLAG = DATA / "ax-busy"
+KAKAO_APP = "com.kakao.KakaoTalkMac"
+MAIN_ERRS = ("context menu", "main chat-list window", "expected menu")  # 방을 열지 못함(보낸 것 없음): 메인 창 문제
+WINDOWS = {"main_shown": 0.0, "opened": 0.0}  # 메인 창을 마지막으로 확인한 때, 카톡 창이 마지막으로 새로 열린 때(kakao-axwatch가 알림)
+
+
+def show_main():
+    """숨기기 중: 사용자가 닫은 메인 창은 다시 띄워 숨겨 둠(방 목록·방 열기에 필요). 0.15초."""
+    WINDOWS["main_shown"] = time.time()
+    kakao_windows("show-main")
 
 
 class KakaoBusy:
     """카톡 조작 구간: 작업 중 표시(도우미가 이때 카톡이 앞에 와도 창을 꺼내지 않음),
-    끝났는데 카톡이 앞에 남아 있으면 원래 앞에 있던 앱으로 되돌림."""
-    def __init__(self, wait=True, main=True):
-        self.wait, self.main = wait, main
+    끝났는데 카톡이 앞에 남아 있으면 원래 앞에 있던 앱으로 되돌림.
+    restore="opened": 이 구간에서 카톡 창이 새로 열렸을 때만 되돌림. 읽기만 하는 구간은 카톡을 앞으로 띄우지 않으므로,
+    그사이 카톡이 앞에 왔다면 사용자가 직접 간 것(되돌리면 카톡으로 못 들어감)."""
+    def __init__(self, wait=True, main=True, restore=True):
+        self.wait, self.main, self.restore = wait, main, restore
 
     def __enter__(self):
         if not AX.acquire(blocking=self.wait):
             return False
         DATA.mkdir(parents=True, exist_ok=True)
-        self.token = str(time.time_ns())
+        self.token, self.start = str(time.time_ns()), time.time()
         BUSY_FLAG.write_text(self.token)
         self.front = front_app()
-        if self.main and PARK_FLAG.exists():  # 숨기기 중: 사용자가 닫은 메인 창은 다시 띄워 숨겨 둠(방 목록·방 열기에 필요)
-            kakao_windows("show-main")
+        # 메인 창 확인은 30초에 한 번만(매번 하면 읽을 때마다 0.15초). 그사이 닫혔으면 kakao_run이 확인하고 다시 함
+        if self.main and PARK_FLAG.exists() and self.start - WINDOWS["main_shown"] > 30:
+            show_main()
         return True
 
     def __exit__(self, *exc):
+        user_in_kakao = self.front == KAKAO_APP  # 사용자가 카톡을 직접 쓰는 중
         try:
-            if self.front and self.front != "com.kakao.KakaoTalkMac" and front_app() == "com.kakao.KakaoTalkMac":
-                subprocess.run(["open", "-b", self.front])
+            if self.front and not user_in_kakao and front_app() == KAKAO_APP:
+                if self.restore is True or (self.restore == "opened" and WINDOWS["opened"] >= self.start):
+                    subprocess.run(["open", "-b", self.front])
+                else:
+                    user_in_kakao = True
         finally:
-            # 조작이 끝난 직후에도 카톡이 잠깐 앞에 남을 수 있어서 표시를 1.5초 더 둠(그사이 새 조작이 시작됐으면 그대로 둠)
             token = self.token
 
             def clear():
@@ -91,7 +106,14 @@ class KakaoBusy:
                         BUSY_FLAG.unlink()
                 except OSError:
                     pass
-            threading.Timer(1.5, clear).start()
+            # 조작이 끝난 직후에도 카톡이 잠깐 앞에 남을 수 있어서 표시를 1.5초 더 둠(그사이 새 조작이 시작됐으면 그대로 둠).
+            # 사용자가 카톡에 있으면 바로 지움(도우미가 숨긴 창을 곧바로 꺼내게)
+            if user_in_kakao:
+                clear()
+            else:
+                t = threading.Timer(1.5, clear)
+                t.daemon = True
+                t.start()
             AX.release()
         return False
 
@@ -126,10 +148,11 @@ def kakao_open_pick(room, pick):
     return err
 
 
-def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None):
+def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True):
     """카톡 명령 실행(카톡 조작 구간 안에서). 같은 이름 방이면 고른 방 창부터 맞추고,
     사용자가 카톡에서 같은 이름 창을 바꿔 열어 거절되면(보낸 것 없음) 한 번 다시 맞춰 시도."""
-    with KakaoBusy(main=main):
+    with KakaoBusy(main=main, restore=restore):
+        start = time.time()
         for attempt in (1, 2):
             err = kakao_open_pick(room, pick)
             if not err:
@@ -138,6 +161,8 @@ def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None):
                 break
             if "main chat-list window is minimized" in err and PARK_FLAG.exists():
                 kakao_windows("park")  # 숨긴 상태에선 최소화를 풀고 다시 화면 밖에 둠(보이지 않음)
+            elif any(s in err for s in MAIN_ERRS) and PARK_FLAG.exists() and WINDOWS["main_shown"] < start:
+                show_main()  # 메인 창 확인을 건너뛴 사이 사용자가 메인 창을 닫음: 다시 띄우고 한 번 더
             elif pick and same_name_refused(err):
                 DUP_OPEN.pop(room, None)
             else:
@@ -454,10 +479,15 @@ def hhmm(iso):
         return str(iso)
 
 
-def kakao_history(room, n=15, pick=None, main=True):
+def kakao_history(room, n=15, pick=None, main=True, older=False):
     """(메시지 목록, err). 창이 닫힌 방은 열면서 읽음 처리됨. pick: 같은 이름 방 중 위에서부터 몇 번째.
-    main=False: 이미 열린 창만 읽을 때 메인 창 확인(0.15초)을 건너뜀."""
-    data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main)
+    main=False: 이미 열린 창만 읽을 때 메인 창 확인(0.15초)을 건너뜀.
+    older: 카톡은 창에 불러온 대화(처음 50여 줄)만 읽히므로, 먼저 그 창을 위로 올려 이전 대화를 더 불러오게 함."""
+    if older:
+        with KakaoBusy(main=False, restore="opened"):
+            kakao_windows("scroll-up", room, str(n + 40))  # 날짜 줄 등 대화 아닌 줄만큼 여유
+    data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main,
+                          restore="opened")
     if empty_chat(room, err):
         return [], None
     if err:
@@ -526,6 +556,9 @@ def kakao_changes(publish_change):
         p = subprocess.Popen([str(AXWATCH)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         CHILDREN[:] = [c for c in CHILDREN if c.poll() is None] + [p]
         for line in p.stdout:
+            if line.startswith("opened"):  # 카톡 창이 새로 열림(이 앱이 방을 열었거나 사용자가 카톡에서 엶)
+                WINDOWS["opened"] = time.time()
+                continue
             parts = line.rstrip("\n").split("\t")
             if len(parts) == 3 and parts[0] == "change" and parts[2] != "KakaoTalk":  # 메인 창(방 목록)은 제외
                 if parts[1] == "AXWindowCreated" and not AX.locked():  # 이 앱이 아니라 사용자가 연 창
@@ -976,7 +1009,7 @@ def kakao_close_others():
     닫을 때 보는 방을 다시 확인해, 빠르게 옮겨 다녀도 마지막에 고른 방 창은 남김."""
     if not AXWATCH.exists() or os.environ.get("OMM_DEMO"):  # 데모는 진짜 카톡 창을 건드리지 않음
         return
-    with FOCUS["lock"], KakaoBusy(main=False):
+    with FOCUS["lock"], KakaoBusy(main=False, restore="opened"):
         keep = FOCUS["room"]
         r = subprocess.run([str(AXWATCH), "close-others", *([keep] if keep else [])], capture_output=True, text=True, timeout=10)
     for title in r.stdout.splitlines():
@@ -1018,7 +1051,7 @@ def number_duplicates(rooms):
 
 def kakao_rooms(wait=True):
     """카톡 방 목록 전체(방 300여 개면 약 17초, 창은 숨긴 채로). wait=False면 다른 카톡 조작 중일 때 건너뜀."""
-    busy = KakaoBusy(wait)
+    busy = KakaoBusy(wait, restore="opened")
     if not busy.__enter__():
         return [], "busy"
     try:
@@ -1032,7 +1065,7 @@ def kakao_rooms(wait=True):
 
 def kakao_top(n=8, wait=True):
     """방 목록 위쪽 n줄(최근 대화)만 읽음(1초 안팎). (ax-chats 줄 목록, err)"""
-    busy = KakaoBusy(wait)
+    busy = KakaoBusy(wait, restore="opened")
     if not busy.__enter__():
         return [], "busy"
     try:
@@ -1365,13 +1398,21 @@ def serve(port=WEB_PORT):
                             "ig_installed": bool(shutil.which("instagram-cli")),
                             "error": kakao_hint(err, "Could not read the KakaoTalk chat list. Show the KakaoTalk main window once (Window → Chats), then press ⌘R.")})
             elif path == "/history":
-                n = max(5, min(200 if q.get("p") == "i" else 50, int(q.get("n") or 30)))  # 실시간 새로고침은 적게 읽음. 카톡은 50개가 끝
+                n = max(5, min(200, int(q.get("n") or 30)))  # 실시간 새로고침은 적게 읽음
                 pick = int(q["pick"]) if (q.get("pick") or "").isdigit() else None
                 hkey = (q.get("p"), q.get("room", ""), pick)
                 if q.get("cached"):  # 방을 열자마자 보여 줄 마지막 대화(없으면 null)
                     return self.reply({"messages": history_mem.get(hkey)})
+                # 보조 확인(15초마다): 사용자가 카톡을 직접 쓰는 중이면 카톡을 건드리지 않음(창이 다시 열리거나 숨겨지지 않게)
+                if q.get("poll") and q.get("p") == "k" and front_app() == KAKAO_APP:
+                    return self.reply({"skipped": True})
                 if q.get("p") == "k":
-                    msgs, err = kakao_history(q.get("room", ""), n, pick)
+                    prev = history_mem.get(hkey)
+                    if n <= 20 and prev and pick is None and not q.get("older"):
+                        # 새로 고침: 마지막 6개만 읽어 지난 기록 뒤에 이어 붙임(20개를 다 읽는 것보다 3배쯤 빠름)
+                        msgs, err = kakao_recent(q.get("room", ""), prev, n)
+                    else:
+                        msgs, err = kakao_history(q.get("room", ""), n, pick, older=bool(q.get("older")))
                 else:
                     msgs, err = IG.history(q.get("room", ""), n)
                 if not err:
