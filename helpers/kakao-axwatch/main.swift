@@ -209,7 +209,8 @@ func shouldPark() -> Bool {
 func unparkWhenFree(_ tries: Int = 0) {
     guard kakaoActive(), FileManager.default.fileExists(atPath: parkFlag) else { return }
     if automating() {
-        if tries < 40 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { unparkWhenFree(tries + 1) } }
+        // 횟수 제한 없이 기다림(큰 파일 전송은 몇 분): 사용자가 다른 앱으로 가면 위의 guard에서 끝남
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { unparkWhenFree(tries + 1) }
         return
     }
     userInKakao = true

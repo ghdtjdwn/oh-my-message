@@ -50,12 +50,25 @@ LOCK = threading.Lock()
 AX = threading.Lock()  # 카톡 화면 조작(목록 훑기·읽기·보내기)이 동시에 돌면 서로 방해함
 
 
+ASN_BUNDLE = {}  # 앱 번호(ASN) → 번들 id. 앱이 떠 있는 동안 바뀌지 않으므로 한 번만 물음
+
+
 def front_app():
-    """맨 앞 앱의 번들 id."""
-    asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
-    r = subprocess.run(["lsappinfo", "info", "-only", "bundleid", asn], capture_output=True, text=True) if asn else None
-    m = re.search(r'bundleID="([^"]+)"', r.stdout if r else "")
-    return m.group(1) if m else None
+    """맨 앞 앱의 번들 id(모르면 None). 카톡 조작마다 두세 번 부르므로 프로세스 하나(6ms)로 끝냄.
+    카톡 조작 잠금을 잡은 채 부르므로 2초 안에 안 끝나면 포기."""
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=2).stdout.strip()
+        if asn and asn not in ASN_BUNDLE:
+            r = subprocess.run(["lsappinfo", "info", "-only", "bundleid", asn], capture_output=True, text=True, timeout=2)
+            m = re.search(r'bundleID="([^"]+)"', r.stdout)
+            if not m:
+                return None
+            if len(ASN_BUNDLE) > 200:
+                ASN_BUNDLE.clear()
+            ASN_BUNDLE[asn] = m.group(1)
+        return ASN_BUNDLE.get(asn)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
 
 
 BUSY_FLAG = DATA / "ax-busy"
@@ -76,8 +89,8 @@ class KakaoBusy:
     끝났는데 카톡이 앞에 남아 있으면 원래 앞에 있던 앱으로 되돌림.
     restore="opened": 이 구간에서 카톡 창이 새로 열렸을 때만 되돌림. 읽기만 하는 구간은 카톡을 앞으로 띄우지 않으므로,
     그사이 카톡이 앞에 왔다면 사용자가 직접 간 것(되돌리면 카톡으로 못 들어감)."""
-    def __init__(self, wait=True, main=True, restore=True):
-        self.wait, self.main, self.restore = wait, main, restore
+    def __init__(self, wait=True, main=True, restore=True, front=None):
+        self.wait, self.main, self.restore, self.known_front = wait, main, restore, front  # front: 방금 확인한 맨 앞 앱(다시 묻지 않음)
 
     def __enter__(self):
         if not AX.acquire(blocking=self.wait):
@@ -86,7 +99,7 @@ class KakaoBusy:
             DATA.mkdir(parents=True, exist_ok=True)
             self.token, self.start = str(time.time_ns()), time.time()
             BUSY_FLAG.write_text(self.token)
-            self.front = front_app()
+            self.front = self.known_front or front_app()
             # 메인 창 확인은 30초에 한 번만(매번 하면 읽을 때마다 0.15초). 그사이 닫혔으면 kakao_run이 확인하고 다시 함
             if self.main and PARK_FLAG.exists() and self.start - WINDOWS["main_shown"] > 30:
                 show_main()
@@ -160,11 +173,11 @@ def kakao_open_pick(room, pick):
 STALE = "stale"  # 줄을 서는 동안 사용자가 다른 방으로 감: 읽지 않음
 
 
-def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True, pre=None, skip=None):
+def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True, pre=None, skip=None, front=None):
     """카톡 명령 실행(카톡 조작 구간 안에서). 같은 이름 방이면 고른 방 창부터 맞추고,
     사용자가 카톡에서 같은 이름 창을 바꿔 열어 거절되면(보낸 것 없음) 한 번 다시 맞춰 시도.
     pre: 방 창을 맞춘 뒤 명령 전에 할 일. skip(): 참이면 아무것도 하지 않고 (None, STALE)."""
-    busy = KakaoBusy(main=main, restore=restore)
+    busy = KakaoBusy(main=main, restore=restore, front=front)
     with busy:
         if skip and skip():
             return None, STALE
@@ -522,7 +535,10 @@ def hhmm(iso):
         return str(iso)
 
 
-def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None):
+SELF_CHANGE = {}  # 방 → 이 앱이 그 창의 줄 수를 바꾼 때(창을 새로 엶·위로 올려 더 불러옴). 직후의 '줄 수 바뀜' 신호는 새 메시지가 아님
+
+
+def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None, front=None):
     """(메시지 목록, err). 창이 닫힌 방은 열면서 읽음 처리됨. pick: 같은 이름 방 중 위에서부터 몇 번째.
     main=False: 이미 열린 창만 읽을 때 메인 창 확인(0.15초)을 건너뜀.
     older: 카톡은 창에 불러온 대화(처음 50여 줄)만 읽히므로, 읽기 전에 그 창을 위로 올려 이전 대화를 더 불러오게 함.
@@ -532,8 +548,11 @@ def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None):
         if r is None or r.returncode != 0:
             run_json([OKC, "ax-read", "-n", "1", "--open-if-needed", "--json", "--", room])
             kakao_windows("scroll-up", room, str(n + 40))
+    t0 = time.time()
     data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main,
-                          restore="opened", pre=pre if older else None, skip=skip)
+                          restore="opened", pre=pre if older else None, skip=skip, front=front)
+    if older or WINDOWS["opened"] >= t0:
+        SELF_CHANGE[room] = time.time()
     if err == STALE:
         return None, STALE
     if empty_chat(room, err):
@@ -551,11 +570,11 @@ def msg_overlap(old, new):
     return next((k for k in range(min(len(a), len(b)), 0, -1) if a[-k:] == b[:k]), 0)
 
 
-def kakao_recent(room, prev, n=20, skip=None):
+def kakao_recent(room, prev, n=20, skip=None, front=None):
     """방금 바뀐(열린) 창은 마지막 몇 개만 읽어(20개 0.5초 → 6개 0.15초) 지난 기록 뒤에 이어 붙임. 안 이어지면 n개를 다시 읽음.
     이어 붙이는 조건: 2개 넘게 겹침(1개는 "ㅋㅋ"·사진처럼 우연히 같을 수 있어, 그사이 6개 넘게 온 걸 놓칠 수 있음),
     그리고 6개가 전부 같은 메시지가 아님(몇 개가 새로 왔는지 알 수 없음)."""
-    msgs, err = kakao_history(room, 6, main=False, skip=skip)
+    msgs, err = kakao_history(room, 6, main=False, skip=skip, front=front)
     if err or not prev:
         return (msgs, err) if err else kakao_history(room, n, main=False, skip=skip)
     k = msg_overlap(prev, msgs)
@@ -1083,20 +1102,26 @@ def kakao_windows(action, *args):
 
 # 화면에서 보고 있는 카톡 방(홈·인스타면 None, 화면이 아직 알리지 않았으면 False)과, 방을 열 때마다 올리는 번호
 # opened: keep_windows 설정으로 열어 둔 방(이 앱이 연 것만. 앱을 떠날 때 이것만 닫음)
-FOCUS = {"room": False, "gen": 0, "lock": threading.Lock(), "opened": set()}
+# dirty: 방이 바뀌었는데 다른 창 닫기를 아직 안 함(방을 여는 읽기가 끝난 뒤에 닫음)
+FOCUS = {"room": False, "gen": 0, "lock": threading.Lock(), "opened": set(), "dirty": False}
 
 
-def set_focus(room):
+def set_focus(room, defer=False):
     """화면이 방을 엶: 그 방 창만 남기고 다른 카톡 채팅창을 닫음(뒤에서). 이번 열기의 번호를 돌려줌.
     설정 keep_windows가 켜져 있으면 여기서는 닫지 않고, 사용자가 이 앱을 떠날 때(close_on_leave) 닫음:
     그동안 본 방은 창이 열려 있어 다시 열 때 4초가 아니라 0.3초."""
     FOCUS["gen"] += 1
     if FOCUS["room"] != room:
         FOCUS["room"] = room
-        if not setting("keep_windows"):
+        if setting("keep_windows"):
+            FOCUS["dirty"] = False
+            if room:
+                FOCUS["opened"].add(room)
+        elif defer:  # 카톡 방을 여는 요청: 그 방을 읽은 뒤에 닫음(/history가 처리)
+            FOCUS["dirty"] = True
+        else:
+            FOCUS["dirty"] = False
             close_others_soon()
-        elif room:
-            FOCUS["opened"].add(room)
     return FOCUS["gen"]
 
 
@@ -1504,7 +1529,13 @@ def serve(port=WEB_PORT):
         try:
             while True:
                 if p == "k":
-                    msgs, err = kakao_recent(room, history_mem.get((p, room, None)))
+                    # 줄 서는 동안 사용자가 다른 방으로 갔으면 읽지 않음(닫힌 창을 다시 열어 4초를 쓰고 창을 남기게 됨)
+                    msgs, err = kakao_recent(room, history_mem.get((p, room, None)), skip=lambda: FOCUS["room"] not in (False, room))
+                    if err == STALE:
+                        with reading_lock:
+                            reading.discard((p, room))
+                            reading.discard((p, room, "again"))
+                        return
                 else:
                     msgs, err = IG.history(room, 10, seen=False)  # 새 메시지 확인은 한 페이지(0.5초)면 됨
                 if not err:
@@ -1524,6 +1555,8 @@ def serve(port=WEB_PORT):
         """열린 카톡 채팅창에 줄이 늘었음. 같은 이름 방은 어느 쪽인지 몰라 화면이 다시 읽게 둠."""
         if sum(r["room"] == room for r in rooms_state["rooms"] or []) > 1:
             return publish_change(p, room)
+        if time.time() - SELF_CHANGE.get(room, 0) < 1.0:
+            return  # 이 앱이 방금 그 창을 열었거나 위로 올려 줄이 늘어난 것: 새 메시지가 아님(방금 읽었음)
         front = front_app()
         if front == LOCKED_APP:
             return  # 화면이 잠김: 읽으면 실패해 화면에 오류가 남음. 돌아오면 화면이 다시 읽음
@@ -1559,6 +1592,9 @@ def serve(port=WEB_PORT):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
             self.send_header("Cache-Control", "no-store")
+            # 다른 웹페이지가 이 화면(토큰이 든 페이지)을 iframe에 넣어 방을 열거나 입력을 가로채지 못하게
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(b)
 
@@ -1590,7 +1626,7 @@ def serve(port=WEB_PORT):
             if path == "/":
                 name, plan = profile()
                 lang = setting("lang", "auto")
-                page = (PAGE_FILE.read_text().replace("__TOKEN__", token)
+                page = (PAGE_FILE.read_text().replace("__TOKEN__", token).replace("__DEMO__", "1" if os.environ.get("OMM_DEMO") else "")
                         .replace("__LANG__", lang if lang in ("auto", "en", "ko") else "auto").replace("__NAME__", html.escape(name))
                         .replace("__INITIAL__", html.escape(name[:1].upper())).replace("__PLAN__", html.escape(plan)))
                 self.reply(page, ctype="text/html; charset=utf-8")
@@ -1606,9 +1642,10 @@ def serve(port=WEB_PORT):
                 pick = int(q["pick"]) if (q.get("pick") or "").isdigit() else None
                 hkey = (q.get("p"), q.get("room", ""), pick)
                 room = q.get("room", "")
-                gen = set_focus(room if q.get("p") == "k" else None) if q.get("focus") else None
+                gen = set_focus(room if q.get("p") == "k" else None, defer=q.get("p") == "k") if q.get("focus") else None
                 if q.get("cached"):  # 방을 열자마자 보여 줄 마지막 대화(없으면 null). 곧 30개를 읽어 맞추므로 같은 개수만
                     return self.reply({"messages": (history_mem.get(hkey) or [])[-30:] or None})
+                front = None
                 if q.get("p") == "k" and not q.get("focus"):
                     # 새로 고침: 화면이 잠겨 있으면 카톡 창을 열 수 없어 실패하므로 건너뜀(돌아오면 화면이 바로 다시 읽음).
                     # 보조 확인(15초마다)은 사용자가 카톡을 직접 쓰는 중에도 건너뜀(창이 다시 열리거나 숨겨지지 않게)
@@ -1623,9 +1660,12 @@ def serve(port=WEB_PORT):
                     if prev and pick is None and not q.get("older") and (n <= 20 or len(prev) >= n):
                         # 새로 고침, 그리고 전에 본 방을 다시 열 때(기억한 대화가 n개 넘음): 마지막 6개만 읽어 지난 기록 뒤에
                         # 이어 붙임(20개를 다 읽는 것보다 3배쯤 빠름). 안 이어지면 kakao_recent가 n개를 읽음
-                        msgs, err = kakao_recent(room, prev, n, skip=left)
+                        msgs, err = kakao_recent(room, prev, n, skip=left, front=front)
                     else:
-                        msgs, err = kakao_history(room, n, pick, older=bool(q.get("older")), skip=left)
+                        msgs, err = kakao_history(room, n, pick, older=bool(q.get("older")), skip=left, front=front)
+                    if FOCUS["dirty"] and FOCUS["room"] == room:
+                        FOCUS["dirty"] = False
+                        close_others_soon()  # 방을 옮김: 새 방을 먼저 읽고 나서 다른 창을 닫음(닫기가 읽기 앞에 줄 서면 0.1~0.3초 늦어짐)
                     if err == STALE:
                         return self.reply({"stale": True})
                 else:
@@ -1701,7 +1741,8 @@ def serve(port=WEB_PORT):
             else:
                 err = kakao_send(room, text, pick) if p == "k" else IG.send(room, text)
             if err:  # 보내기 실패만 web.log에 남김(내용·방 이름 없이)
-                print(f"{datetime.now():%m-%d %H:%M:%S} send failed p={p} {time.time() - t0:.1f}s: {err}", flush=True)
+                why = err.split("\n")[0].replace(room, "<room>") if room else err.split("\n")[0]  # 안내 문장만(원문·방 이름 없이)
+                print(f"{datetime.now():%m-%d %H:%M:%S} send failed p={p} {time.time() - t0:.1f}s: {why}", flush=True)
             self.reply({"error": err, "draft": err == DRAFT_ERR, "discarded": draft} if err else {"ok": True, "discarded": draft})
 
         def upload(self, q, n):
@@ -1827,15 +1868,21 @@ def serve(port=WEB_PORT):
 
     def ig_prefetch(threads):
         """인스타 방 대화를 미리 읽어 둠(읽음 처리는 하지 않음): 방을 열면 바로 보임."""
-        for t in threads:
-            msgs, err = IG.history(t, 20, seen=False)
-            if not err:
-                remember(("i", t, None), msgs)
-            time.sleep(0.3)  # 인스타에 몰아서 요청하지 않음
+        try:
+            for t in threads:
+                msgs, err = IG.history(t, 20, seen=False)
+                if not err:
+                    remember(("i", t, None), msgs)
+                time.sleep(0.3)  # 인스타에 몰아서 요청하지 않음
+        finally:
+            prefetching.difference_update(threads)
+
+    prefetching = set()  # 미리 읽는 중인 방(받은편지함이 또 바뀌어도 같은 방을 두 번 읽지 않게)
 
     def ig_inbox_changed():
         publish_event({"type": "rooms"})
-        fresh = [t["id"] for t in IG.inbox if ("i", t["id"], None) not in history_mem]
+        fresh = [t["id"] for t in IG.inbox if ("i", t["id"], None) not in history_mem and t["id"] not in prefetching]
+        prefetching.update(fresh)
         if fresh:
             threading.Thread(target=ig_prefetch, args=(fresh,), daemon=True).start()
 

@@ -1076,6 +1076,7 @@ async function deliver(r, text, files, st, discard = false) {
   else if (pending.includes(sent)) pending.splice(pending.indexOf(sent), 1);
   sent.done = Date.now();
   if (!errors.length) {
+    st.parentNode?.classList.add("hist");  // 이제 지난 대화: 통째로 다시 그릴 때 기록에 든 같은 메시지와 겹쳐 두 번 보이지 않게
     st.remove();
     const t = Date.now(); setTimeout(() => { if (cur === r && pushedAt < t) refresh(r); }, 1500);
     return;
@@ -1577,7 +1578,9 @@ const fitWidth = () => {
 };
 window.addEventListener("resize", fitWidth); fitWidth();
 goHome();
-const launch = new URLSearchParams(location.search);  // ?open=<방 키>&panel=1: 시작할 때 그 방·설정 패널을 엶(README 스크린샷용)
+// ?open=<방 키>&panel=1: 시작할 때 그 방·설정 패널을 엶(README 스크린샷용). 데모 서버에서만: 진짜 서버에서 받으면
+// 다른 웹페이지가 이 주소를 띄워 카톡 방을 열게(읽음 처리) 만들 수 있음
+const launch = new URLSearchParams("__DEMO__" ? location.search : "");
 api("/rooms").then(d => {
   rooms = d.rooms || []; sideErr = d.error || ""; igConn = d; roomsLoaded = true; drawRooms();
   if (d.error && !cur) goHome(d.error);
@@ -1594,7 +1597,7 @@ es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(() => 
 es.onmessage = e => {
   const ev = JSON.parse(e.data);
   if (ev.type === "change") {  // 서버가 방금 읽은 메시지를 실어 보내면 다시 묻지 않고 바로 반영
-    if (cur && cur.p === ev.p && cur.room === ev.room && !(cur.pick && ev.pick !== cur.pick)) {
+    if (cur && cur.p === ev.p && cur.room === ev.room && !(cur.pick && ev.pick && ev.pick !== cur.pick)) {
       if (ev.add || ev.messages) pushedAt = Date.now();
       if (ev.add) addMessages(cur, ev.add);
       else if (ev.messages) { refreshError(null); stamp(); applyMessages(cur, ev.messages); } else refresh(cur);
