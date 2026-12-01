@@ -82,7 +82,7 @@ All three follow your Mac's light or dark mode. In Korean, each look uses its ap
 The button at the top right opens Settings:
 - **Connections** shows the status of KakaoTalk, the permissions and Instagram, with a fix-it button next to anything that isn't ready.
 - **Other settings:** look, language, profile name and KakaoTalk window hiding.
-- **Keep chats open for faster switching:** off by default. KakaoTalk chat windows close as soon as you move to another chat, so reopening one takes about 4 seconds. Turn it on and chats you've seen stay open, hidden, and reopen in under half a second; they close, except the one you're viewing, when you leave oh-my-message.
+- **Keep chats open for faster switching:** off by default. KakaoTalk chat windows close as soon as you move to another chat, so reopening one takes about 4 seconds. Turn it on and chats you've seen stay open, hidden, and reopen in under half a second; they close, except the one you're viewing, when you leave oh-my-message. While a chat stays open, KakaoTalk may mark its new messages as read.
 - **Experimental:** sending Instagram photos and videos is a separate opt-in. It explains the risk before it turns on.
 - **Feedback:** **Report a problem** and **Suggest or ask** open a GitHub issue form. A problem report fills in your macOS and KakaoTalk versions.
 

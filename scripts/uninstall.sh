@@ -4,6 +4,10 @@
 set -eu
 APP_NAME="${APP_NAME:-oh-my-message}"
 AGENT_DIR="$HOME/Library/Application Support/oh-my-message"
+# 숨겨 둔 카카오톡 창을 원래 자리로 꺼냄(서버가 떠 있을 때: 창 위치 기록과 권한이 그쪽에 있음)
+TOKEN="$(cat "$HOME/.cache/oh-my-message/token" 2>/dev/null || true)"
+[ -n "$TOKEN" ] && curl -s -m 15 -X POST -H "X-Token: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"hide_kakao":false}' http://127.0.0.1:8765/settings >/dev/null 2>&1 || true
 osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true
 pkill -f "$AGENT_DIR/oh-my-message Agent.app" 2>/dev/null || true
 pkill -f "omm serve" 2>/dev/null || true
