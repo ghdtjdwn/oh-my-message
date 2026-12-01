@@ -615,11 +615,11 @@ const TOKEN = "__TOKEN__", LABEL = {i: "Starred", k: "Recents"};
 const IMG = /\.(jpe?g|png|gif|webp|heic|heif)$/i, VID = /\.(mp4|mov|m4v|webm|avi|mkv|3gp)$/i;
 const TXT = /\.(txt|md|csv|tsv|json|log|xml|ya?ml|py|js|ts|tsx|jsx|java|kt|go|rs|c|cc|cpp|h|swift|rb|sh|sql|html|css)$/i;
 // 카톡·인스타 모두 새 메시지 이벤트가 오면 바로 다시 읽고, 놓친 경우를 대비해 카톡 15초·인스타 30초마다 확인
-const POLL_MS = {k: 15000, i: 30000};
+const POLL_MS = {k: 15000, i: 60000};  // 보조 확인(새 메시지는 실시간으로 옴). 인스타는 요청을 줄여 계정 제한 위험을 낮춤
 const SPIN = '<svg width="14" height="14" viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v6M12 15v6M3 12h6M15 12h6M5.6 5.6l4.2 4.2M14.2 14.2l4.2 4.2M5.6 18.4l4.2-4.2M14.2 9.8l4.2-4.2"/></g></svg>';
 let igConn = {ig: "ok"};  // 인스타 연결 상태(/rooms): ig = ok | connecting | off, ig_error, ig_installed
 let rooms = [], cur = null, sideErr = "", lastFrom = null, staged = [], queue = Promise.resolve();
-let shown = [], pending = [], pollTimer = null, refreshing = false, again = false;
+let shown = [], pending = [], pollTimer = null, refreshing = null, again = false, refreshedAt = 0;
 let view = localStorage.getItem("kc.view") || "all";
 let profName = "";
 // 디자인별 문구·첫 화면. 구조는 같고 CSS(body[data-theme])가 색·배치를 바꿈
@@ -718,7 +718,8 @@ const sig = m => (m.me ? 1 : 0) + "|" + (m.from || "") + "|" + (m.msg || "") + "
 async function api(path, body) {
   const opt = {headers: {"X-Token": TOKEN}};
   if (body) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-  try { return await checked(await fetch(path, opt)); } catch (e) { return {error: String(e)}; }
+  if (AbortSignal.timeout) opt.signal = AbortSignal.timeout(180000);  // 서버가 멈춰도 요청이 영영 걸려 있지 않게
+  try { return await checked(await fetch(path, opt)); } catch (e) { return {error: e.name === "TimeoutError" ? "No response." : String(e)}; }
 }
 // 서버 토큰이 바뀌었으면(403) 화면을 새로 받아 옴
 async function checked(res) {
@@ -887,6 +888,7 @@ function renderHistory(msgs, r, keep = false) {  // keep: 스크롤 위치 그�
 
 // 보낸 뒤 실시간 새로고침에 다시 잡힌 내 메시지는 한 번만 보이게
 function claimPending(m) {
+  pending = pending.filter(p => !p.done || Date.now() - p.done < 120000);
   for (const p of pending) {
     if (p.room !== key(cur)) continue;
     if (m.file && p.files.includes(m.file)) { p.files.splice(p.files.indexOf(m.file), 1); return tidy(p); }
@@ -906,15 +908,20 @@ function overlap(old, now) {
   return 0;
 }
 
-async function refresh(r, poll) {  // poll: 놓친 메시지 대비 보조 확인(사용자가 카톡을 직접 쓰는 중이면 서버가 카톡을 건드리지 않음)
+// poll: 놓친 메시지 대비 보조 확인(사용자가 카톡을 직접 쓰는 중이면 서버가 카톡을 건드리지 않음)
+async function refresh(r, poll) {
   if (cur !== r || document.hidden) return;
-  if (refreshing) { again = true; while (refreshing) await new Promise(f => setTimeout(f, 100)); return; }  // 읽는 중에 또 바뀌면 끝나고 한 번 더
-  refreshing = true;
+  if (refreshing) { again = true; return refreshing; }  // 읽는 중에 또 바뀌면 끝나고 한 번 더(그 읽기가 끝날 때까지 기다림)
+  refreshing = readNow(r, poll);
+  try { await refreshing; } finally { refreshing = null; }
+  if (again) { again = false; setTimeout(() => cur && refresh(cur), 50); }  // 그사이 방을 옮겼으면 지금 방을
+}
+async function readNow(r, poll) {
+  refreshedAt = Date.now();
   const job = busyStart();
   const d = await api(hist(r, r.p === "i" ? 10 : 20) + (poll ? "&poll=1" : ""));  // 인스타는 한 페이지(10여 개)가 0.5초, 두 페이지면 1초
-  refreshing = false; busyEnd(job);
-  if (again) { again = false; setTimeout(() => refresh(r), 50); }
-  if (cur !== r || d.skipped) return;
+  busyEnd(job);
+  if (cur !== r || d.skipped || d.stale) return;
   if (d.error || !d.messages) { refreshError(d.error || "No response.", r); return; }
   refreshError(null); stamp();
   applyMessages(r, d.messages);
@@ -973,7 +980,6 @@ function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = nu
 
 async function openRoom(r) {
   cur = r; r.unread = 0; lastFrom = null; shown = [];
-  api("/focus", {p: r.p, room: r.room});  // 다른 카톡 채팅창은 닫음
   $("main").className = ""; $("title").textContent = r.title; $("folder").textContent = r.title;
   $("t").placeholder = T.phChat;
   drawRooms(); toggle();
@@ -983,17 +989,18 @@ async function openRoom(r) {
   const job = busyStart();
   $("t").focus();
   if (!cached) {  // 서버가 기억해 둔 마지막 대화(앱을 새로 연 뒤에도 바로 보이게)
-    const s = await api(hist(r, 30) + "&cached=1");
+    const s = await api(hist(r, 30) + "&cached=1&focus=1");
     if (cur !== r) return busyEnd(job);
     if (s.messages) { cached = s.messages; cache.set(key(r), cached); }
   }
   if (cached) renderHistory(cached, r);
   startPolling(r);
-  const d = await api(hist(r, 30));
+  const d = await api(hist(r, 30) + "&focus=1");  // focus: 서버가 이 방 창만 남기고 다른 카톡 채팅창을 닫음
   busyEnd(job);
-  if (cur !== r) return;
+  if (cur !== r || d.stale) return;  // stale: 줄 서는 동안 다른 방에 다녀옴(새 요청이 그림)
   if (d.error) { if (!cached) { const e = el("div", "msg bot hist"); e.append(errCard(d.error)); c.prepend(e); } else refreshError(d.error, r); return; }
   refreshError(null); stamp();
+  if (d.messages.length < 30) r.full = true;  // 대화가 이게 전부: 위로 올려도 더 묻지 않음
   cache.set(key(r), d.messages);
   if (d.messages.map(sig).join("\n") !== shown.join("\n")) renderHistory(d.messages, r);  // 같으면 다시 그리지 않음
 }
@@ -1042,7 +1049,12 @@ async function deliver(r, text, files, st, discard = false) {
   }
   if (sent.text || sent.files.length || sent.photos) early();
   else if (pending.includes(sent)) pending.splice(pending.indexOf(sent), 1);
-  if (!errors.length) { st.remove(); if (cur === r) refresh(r); return; }
+  sent.done = Date.now();
+  if (!errors.length) {
+    st.remove();
+    const t = Date.now(); setTimeout(() => { if (cur === r && pushedAt < t) refresh(r); }, 1500);
+    return;
+  }
   st = setStatus(st, "error", errors, () => { queue = queue.then(() => deliver(r, textFailed ? text : "", failedFiles, st)); });
   if (draft && !failedFiles.length) {  // 카톡 입력창에 남은 글: 지우고 보내기(지운 글은 이쪽 입력창으로 옮김)
     const b = el("button", "", "Move it here and send");
@@ -1158,8 +1170,10 @@ document.addEventListener("keydown", e => {
   if (e.metaKey && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); goHome(); }
   if (e.metaKey && e.key === "\\") { e.preventDefault(); setCollapsed(!$("side").classList.contains("collapsed")); }
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && cur) refresh(cur); });
-window.addEventListener("focus", () => { if (cur) refresh(cur); });
+// 앱으로 돌아오면 바로 맞춤(두 이벤트가 함께 오므로 방금 읽었으면 건너뜀)
+const comeBack = () => { if (!document.hidden && cur && Date.now() - refreshedAt > 2000) refresh(cur); };
+document.addEventListener("visibilitychange", comeBack);
+window.addEventListener("focus", comeBack);
 let dragDepth = 0;
 window.addEventListener("dragenter", e => { if ([...e.dataTransfer.types].includes("Files")) { dragDepth++; $("drop").hidden = false; } });
 window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });

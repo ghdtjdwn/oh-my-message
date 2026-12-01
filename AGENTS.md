@@ -22,13 +22,13 @@
 | `tests/ui/*.mjs` | 헤드리스 Chrome으로 화면을 실제처럼 조작하는 시험 |
 | `docs/` | 구조(ARCHITECTURE.md), 개발·시험·주의점(DEVELOPMENT.md) |
 
-실행 중 데이터: `~/.cache/oh-my-message/`(token, settings.json, rooms.json, kakao-chat-ids.json, web.log, uploads/, park-windows, ax-busy). 설정 키: `theme`, `opacity`, `ig_media`, `profile_name`, `profile_plan`, `onboarded`, `hide_kakao`. 대화 내용은 디스크에 쓰지 않는다.
+실행 중 데이터: `~/.cache/oh-my-message/`(token, settings.json, rooms.json, kakao-chat-ids.json, last.json, refused-ext.json, kakao-window-positions.json, web.log, uploads/, park-windows, ax-busy). 설정 키: `theme`, `opacity`, `ig_media`, `profile_name`, `profile_plan`, `onboarded`, `hide_kakao`. 대화 내용은 디스크에 쓰지 않는다.
 
 ## 개발 루프
 
 1. 서버는 `omm`, 화면은 `web/index.html`을 고친다.
 2. `./omm selftest`를 돌린다(화면 JS·`igd.mjs` 문법 검사 포함).
-3. 서버만 다시 띄운다: `pkill -TERM -f 'omm serve'` → 에이전트가 5초 안에 다시 띄움. 앱 창은 ⌘R.
+3. 서버만 다시 띄운다: `pkill -TERM -f 'python.*omm serve'`(`omm serve`만 쓰면 이 문자열을 담은 다른 프로세스까지 잡힘) → 에이전트가 5초 안에 다시 띄움. 앱 창은 ⌘R.
 4. 화면 시험: `tests/ui/*.mjs`(DEVELOPMENT.md 참고). 실제 전송 시험은 **나와의 채팅**에서만.
 
 Swift를 고쳤을 때만 `APP_NAME=<이름> macos/build.sh`. 화면 앱은 언제든 다시 빌드해도 된다.
