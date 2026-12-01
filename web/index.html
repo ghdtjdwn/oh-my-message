@@ -619,7 +619,7 @@ const POLL_MS = {k: 15000, i: 60000};  // 보조 확인(새 메시지는 실시�
 const SPIN = '<svg width="14" height="14" viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v6M12 15v6M3 12h6M15 12h6M5.6 5.6l4.2 4.2M14.2 14.2l4.2 4.2M5.6 18.4l4.2-4.2M14.2 9.8l4.2-4.2"/></g></svg>';
 let igConn = {ig: "ok"};  // 인스타 연결 상태(/rooms): ig = ok | connecting | off, ig_error, ig_installed
 let rooms = [], cur = null, sideErr = "", lastFrom = null, staged = [], queue = Promise.resolve();
-let shown = [], pending = [], pollTimer = null, refreshing = null, again = false, refreshedAt = 0;
+let shown = [], seenIds = new Set(), pending = [], pollTimer = null, refreshing = null, again = false, refreshedAt = 0;
 let view = localStorage.getItem("kc.view") || "all";
 let profName = "";
 // 디자인별 문구·첫 화면. 구조는 같고 CSS(body[data-theme])가 색·배치를 바꿈
@@ -885,6 +885,7 @@ function renderHistory(msgs, r, keep = false) {  // keep: 스크롤 위치 그�
   lastFrom = null;
   msgs.forEach(m => { const b = historyItem(m, r); b.classList.add("hist"); b.style.animation = "none"; c.insertBefore(b, after); });
   shown = msgs.map(sig);
+  seenIds = new Set(msgs.map(m => m.id).filter(Boolean));
   if (!keep) toBottom();
 }
 
@@ -944,7 +945,8 @@ function applyMessages(r, msgs) {
 
 // 실시간으로 받은 메시지를 바로 붙임(이미 보이는 것은 건너뜀)
 function addMessages(r, list) {
-  appendItems(r, list.filter(m => !shown.includes(sig(m))));
+  // 인스타는 메시지 번호로 이미 보이는지 판단("ㅋㅋ"처럼 전에 온 것과 같은 글도 바로 보이게). 번호가 없으면 내용으로
+  appendItems(r, list.filter(m => m.id ? !seenIds.has(m.id) : !shown.includes(sig(m))));
 }
 
 function appendItems(r, added) {
@@ -952,6 +954,7 @@ function appendItems(r, added) {
   const stick = nearBottom(), c = col();
   for (const m of added) {
     shown.push(sig(m));
+    if (m.id) seenIds.add(m.id);
     if (m.me && claimPending(m)) continue;
     const b = historyItem(m, r); b.classList.add("hist");
     c.append(b);
@@ -983,7 +986,7 @@ function startPolling(r) { stopPolling(); pollTimer = setInterval(() => refresh(
 function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
 
 async function openRoom(r) {
-  cur = r; r.unread = 0; lastFrom = null; shown = [];
+  cur = r; r.unread = 0; lastFrom = null; shown = []; seenIds = new Set();
   $("main").className = ""; $("title").textContent = r.title; $("folder").textContent = r.title;
   $("t").placeholder = T.phChat;
   drawRooms(); toggle();
