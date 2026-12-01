@@ -16,8 +16,9 @@
 | `helpers/igd.mjs` | 인스타 상주 도우미: 로그인한 InstagramClient로 받은편지함·읽기·보내기(JSON 한 줄)와 실시간 새 메시지 |
 | `helpers/iglogin.mjs` | 인스타 로그인: 단계 사이에 클라이언트를 유지해 인증 앱·SMS·백업·이메일 보안·보안 확인 코드를 이어 받고, 성공하면 실제 호출로 세션 검증 |
 | `helpers/igmedia.mjs` | 인스타 DM 사진·동영상 전송(실험 기능, 기본 꺼짐) |
-| `patches/openkakao-cli/` | openkakao-cli v1.19.4에 거는 패치: 영어 카톡 UI, 카톡 26.5 전송 버튼, 파일 이름 읽기, 영어 검색 버튼, 메뉴 없이 Return으로 방 열기, `ax-chats --limit` |
+| `patches/openkakao-cli/` | openkakao-cli v1.19.4에 거는 패치: 영어 카톡 UI, 카톡 26.5 전송 버튼, 파일 이름 읽기, 영어 검색 버튼, 메뉴 없이 Return으로 방 열기, `ax-chats --limit`, Return도 안 먹으면 보낸 척하지 않고 글을 거둬들임 |
 | `scripts/install.sh` | 설치 스크립트 초안(공개 전 마무리 예정) |
+| `.github/ISSUE_TEMPLATE/` | 문제 제보·제안 이슈 양식. 앱 설정 → 문의가 이 양식을 엶(문제 제보는 `env`에 환경 자동 입력) |
 | `tests/ui/*.mjs` | 헤드리스 Chrome으로 화면을 실제처럼 조작하는 시험 |
 | `docs/` | 구조(ARCHITECTURE.md), 개발·시험·주의점(DEVELOPMENT.md) |
 

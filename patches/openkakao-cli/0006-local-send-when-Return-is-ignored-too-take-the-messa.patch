@@ -1,0 +1,36 @@
+From a935f0447279a0977d11fecde3778bc8e05318b1 Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 10:11:58 +0900
+Subject: [PATCH] local-send: when Return is ignored too, take the message back
+ and fail instead of reporting a send
+
+---
+ src/ax_send.rs | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index aaae3b4..e5fab2e 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -7121,6 +7121,18 @@ end run
+             let pid = find_kakaotalk_pid()?;
+             post_key_to_pid(pid, RETURN_KEYCODE, true)?;
+             post_key_to_pid(pid, RETURN_KEYCODE, false)?;
++            // Return can also be ignored (the key reached no composer). Then the
++            // exact message is still there: take it back instead of reporting a
++            // send that never happened and leaving it behind as a "draft".
++            if !composer_cleared_within(field, PRESS_COMMIT_WAIT)
++                && attr_as_string(field, "AXValue").as_deref() == Some(message)
++            {
++                clear_own_insertion();
++                return Err(coded(
++                    ErrorCode::SendButtonMissing,
++                    "neither 전송 nor Return sent the message; it was removed from the composer and nothing was sent",
++                ));
++            }
+         }
+         Ok(CommitNote {
+             uncertain: None,
+-- 
+2.54.0
+

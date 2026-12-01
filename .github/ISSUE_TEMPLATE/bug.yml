@@ -1,0 +1,27 @@
+name: 문제 제보 / Bug report
+description: 안 되거나 이상한 점 / Something doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        대화 내용·방 이름·전화번호 같은 개인정보는 쓰지 마세요. 스크린샷은 `./omm demo` 화면이나 가린 것으로 올려 주세요.
+        Please don't paste chat contents or other personal data. Screenshots from `./omm demo` or redacted ones are welcome.
+  - type: textarea
+    id: what
+    attributes:
+      label: 무슨 일이 있었나요? / What happened?
+      description: 무엇을 하다가, 무엇을 기대했고, 실제로는 어땠는지 / What you did, what you expected, what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: 화면에 나온 오류 문구 / Error message shown
+      render: text
+  - type: textarea
+    id: env
+    attributes:
+      label: 환경 / Environment
+      description: 앱의 설정 → 문의에서 열면 자동으로 채워집니다 / Filled in when opened from Settings → Feedback
+      placeholder: "macOS 26.x, KakaoTalk 26.x (English/한국어), oh-my-message <commit>"
