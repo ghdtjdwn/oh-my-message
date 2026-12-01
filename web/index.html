@@ -1259,7 +1259,9 @@ const STATUS_ITEMS = [
   {title: "ffmpeg (optional)", need: ["local"], checking: "Looking for ffmpeg…",
    draw: s => ({ok: s.ffmpeg, opt: !s.ffmpeg, desc: s.ffmpeg ? "Converts videos for Instagram" : "brew install ffmpeg to send mov and other videos to Instagram"})},
 ];
+let statusAt = 0;
 async function loadStatus() {
+  statusAt = Date.now();
   const gen = ++statusGen, s = {}, failed = {}, done = new Set();
   const rows = STATUS_ITEMS.map(it => {
     const row = el("div", "ci"), st = el("span", "st wait"), tx = el("div", "tx"), d = el("span", "", it.checking);
@@ -1295,7 +1297,8 @@ async function loadStatus() {
   return ready;
 }
 $("recheck").onclick = loadStatus;
-window.addEventListener("focus", () => { if (!$("panel").hidden) loadStatus(); });  // 시스템 설정에서 돌아오면 다시 확인
+// 시스템 설정에서 돌아오면 다시 확인. 방금(5초 안) 확인했으면 건너뜀: 확인 한 번이 인스타 로그인 확인(node 실행)까지 돌림
+window.addEventListener("focus", () => { if (!$("panel").hidden && Date.now() - statusAt > 5000) loadStatus(); });
 $("igcancel").onclick = () => { $("igbox").hidden = true; $("igmsg").textContent = ""; };
 // 인스타 로그인: 아이디·비밀번호 → 인스타가 요구할 때만 인증 코드(인증 앱·SMS·백업 코드·이메일 보안 코드).
 // 코드 칸은 요구받았을 때만 보이고, 아이디나 비밀번호를 고치면 처음부터 다시 로그인함
@@ -1586,6 +1589,7 @@ api("/rooms").then(d => {
 // 알림으로 온 새 메시지: 다른 방은 점 표시, 열린 방은 바로 다시 읽음(알림 문구와 실제 기록이 달라 중복되지 않게)
 const es = new EventSource("/events?t=" + TOKEN);
 let pushedAt = 0;  // 서버가 열린 방의 새 메시지를 실어 보낸 마지막 시각
+let roomsTimer = null;
 es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(() => location.reload(), 2000); };
 es.onmessage = e => {
   const ev = JSON.parse(e.data);
@@ -1600,7 +1604,7 @@ es.onmessage = e => {
     }
     return;
   }
-  if (ev.type === "rooms") { reloadRooms(); return; }
+  if (ev.type === "rooms") { clearTimeout(roomsTimer); roomsTimer = setTimeout(reloadRooms, 200); return; }  // 알림이 몰려 와도 목록은 한 번만 받음
   let r = rooms.find(x => key(x) === key(ev));
   if (!r) r = {p: ev.p, room: ev.room, title: ev.title || ev.room, group: false, unread: 0};
   rooms = [r, ...rooms.filter(x => x !== r)];
