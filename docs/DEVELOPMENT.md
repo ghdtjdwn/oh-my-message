@@ -2,7 +2,7 @@
 
 ## 처음 설정 (개발 Mac)
 
-- 고친 openkakao-cli: `patches/openkakao-cli/*.patch`(0001~0006)를 openkakao-cli `v1.19.4`에 `git am`으로 적용 → `cargo build --release` → `~/.local/bin/openkakao-cli`로 **새 파일 복사 후 mv**(제자리 덮어쓰기 금지).
+- 고친 openkakao-cli: `patches/openkakao-cli/*.patch`(0001~0007)를 openkakao-cli `v1.19.4`에 `git am`으로 적용 → `cargo build --release` → `~/.local/bin/openkakao-cli`로 **새 파일 복사 후 mv**(제자리 덮어쓰기 금지).
 - `swiftc -O -swift-version 5 -o helpers/kakao-axwatch/kakao-axwatch helpers/kakao-axwatch/main.swift`
 - `ln -sf "$PWD/omm" ~/.local/bin/omm`
 - `APP_NAME=<이름> macos/build.sh` → 앱을 열면 에이전트가 뜨고 손쉬운 사용 권한을 묻는다. 전체 디스크 접근은 설정 패널의 버튼으로 연다.
