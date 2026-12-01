@@ -10,6 +10,8 @@
 //   kakao-axwatch signed-in     로그인 창이 떠 있으면(로그아웃 상태) 종료 코드 1
 //   kakao-axwatch has <제목>    제목이 정확히 같은 카톡 창이 열려 있으면 종료 코드 0
 //   kakao-axwatch close <제목>  제목이 정확히 같은 카톡 창을 닫고, 닫힐 때까지(최대 1초) 기다림(같은 이름 방 고르기용)
+//   kakao-axwatch scroll-up <제목> <줄 수>  그 채팅창의 대화 목록을 맨 위로 올려 카톡이 이전 대화를 더 불러오게 함(줄 수가 될 때까지,
+//                            한 번에 50줄쯤). 끝나면 맨 아래로 되돌림(불러온 줄은 남음). 마지막 줄 수를 출력
 //   kakao-axwatch close-others [제목]  메인 창과 그 제목 창만 남기고 채팅창(대화 목록이 있는 창)을 모두 닫음. 닫은 창 제목을 한 줄씩 출력
 // 화면 밖 = 주 화면 오른쪽 아래 모서리에 1px만 남김(창 관리 앱 AeroSpace와 같은 방식). 창은 살아 있어 읽기·보내기는 그대로 됨.
 import ApplicationServices
@@ -133,6 +135,26 @@ case "close":
         usleep(50_000)
     }
     exit(0)
+case "scroll-up":
+    let title = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ""
+    let target = CommandLine.arguments.count > 3 ? Int(CommandLine.arguments[3]) ?? 0 : 0
+    guard let w = windows().first(where: { str($0, kAXTitleAttribute) == title && str($0, "AXIdentifier") != "Main Window" }),
+          let table = findTables(w).first, let area = element(table, kAXParentAttribute),
+          let bar = element(area, kAXVerticalScrollBarAttribute) else { exit(1) }
+    let rows = { (raw(table, kAXRowsAttribute) as? [AXUIElement])?.count ?? 0 }
+    for _ in 0..<4 {
+        let before = rows()
+        if before >= target { break }
+        AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, 0.0 as CFNumber)
+        for _ in 0..<15 {  // 카톡이 이전 대화를 붙일 때까지(최대 1.5초)
+            if rows() > before { break }
+            usleep(100_000)
+        }
+        if rows() == before { break }  // 더 없음
+    }
+    AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, 1.0 as CFNumber)
+    print(rows())
+    exit(0)
 case "close-others":
     let keep = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : nil
     // 로그인·설정 같은 창은 두고, 대화 목록(AXTable)이 있는 채팅창만
@@ -175,18 +197,36 @@ func windowOf(_ e: AXUIElement) -> AXUIElement? {
     return str(e, kAXRoleAttribute) == "AXWindow" ? e : nil
 }
 
+// 사용자가 카톡을 직접 쓰는 중(카톡으로 와서 창을 꺼낸 뒤 ~ 다른 앱으로 갈 때까지). 이때는 새 창을 숨기지 않음:
+// oh-my-message가 뒤에서 읽는 순간에 사용자가 카톡에서 연 방이 화면 밖으로 가 버리던 문제
+var userInKakao = false
+func shouldPark() -> Bool {
+    FileManager.default.fileExists(atPath: parkFlag) && !userInKakao && (automating() || !kakaoActive())
+}
+// 카톡이 앞에 오면 창을 꺼냄. oh-my-message가 카톡을 조작하는 중이면 끝날 때까지 기다렸다가 꺼냄
+// (전에는 그 순간 조작 중이면 꺼내지 않고 끝나서, 카톡으로 가도 창이 안 보였음)
+func unparkWhenFree(_ tries: Int = 0) {
+    guard kakaoActive(), FileManager.default.fileExists(atPath: parkFlag) else { return }
+    if automating() {
+        if tries < 40 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { unparkWhenFree(tries + 1) } }
+        return
+    }
+    userInKakao = true
+    windows().enumerated().forEach { unpark($0.element, $0.offset) }
+}
+
 var last = [String: Date]()
 var trailing = Set<String>()  // 0.4초 안에 또 바뀌어 뒤로 미룬 창
 let callback: AXObserverCallback = { _, element, note, _ in
     let n = note as String
-    if n == kAXWindowCreatedNotification as String, FileManager.default.fileExists(atPath: parkFlag),
-       automating() || !kakaoActive() {
+    if n == kAXWindowCreatedNotification as String { print("opened") }  // 서버: 방금 조작에서 창이 새로 열렸는지 알림
+    if n == kAXWindowCreatedNotification as String, shouldPark() {
         // 새 채팅창은 메인 창 옆(숨긴 메인 창이면 화면 오른쪽 아래)에 뜨므로 생기자마자 옮기고,
         // 카톡이 직후에 위치를 다시 잡는 경우를 위해 몇 번 더 확인. 사용자가 카톡을 쓰는 중이면 그대로 둠
         park(element)
         for delay in [0.1, 0.3, 0.6] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                if let p = position(element), !isParked(p), automating() || !kakaoActive() { move(element, to: parkPoint()) }
+                if let p = position(element), !isParked(p), shouldPark() { move(element, to: parkPoint()) }
             }
         }
     }
@@ -219,19 +259,21 @@ CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs), .defa
 watchChatTables()
 Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in watchChatTables() }  // 카톡이 목록을 새로 만든 경우
 if FileManager.default.fileExists(atPath: parkFlag) && !kakaoActive() { windows().forEach(park) }
+userInKakao = kakaoActive()  // 도우미가 다시 뜬 순간 사용자가 카톡을 쓰고 있을 수 있음
 // 사용자가 카톡으로 가면 창을 꺼내고, 다른 앱으로 가면 다시 숨김.
 // 이 앱이 카톡을 잠깐 앞으로 띄우는 경우(방 열기 중)와 구분하려고 0.5초 넘게 카톡이 앞에 있을 때만 꺼냄.
 NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
     guard FileManager.default.fileExists(atPath: parkFlag) else { return }
     let activated = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
     if activated?.processIdentifier == pid {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            // oh-my-message가 카톡을 조작하느라 앞으로 온 경우는 사용자가 간 게 아니므로 꺼내지 않음
-            if kakaoActive() && !automating() { windows().enumerated().forEach { unpark($0.element, $0.offset) } }
+        // oh-my-message가 카톡을 조작하느라 잠깐 앞으로 온 경우는 서버가 곧 원래 앱으로 되돌리므로, 그때는 꺼내지 않게 됨
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { unparkWhenFree() }
+    } else {
+        userInKakao = false
+        if activated?.bundleIdentifier?.hasPrefix("dev.ohmymessage.") == true {
+            // oh-my-message로 돌아올 때만 숨김(다른 앱 옆에 카톡을 띄워 두고 쓰는 경우는 그대로 둠)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !kakaoActive() { windows().forEach(park) } }
         }
-    } else if activated?.bundleIdentifier?.hasPrefix("dev.ohmymessage.") == true {
-        // oh-my-message로 돌아올 때만 숨김(다른 앱 옆에 카톡을 띄워 두고 쓰는 경우는 그대로 둠)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if !kakaoActive() { windows().forEach(park) } }
     }
 }
 // 카톡이 종료되면 끝냄 (서버가 다시 띄움)

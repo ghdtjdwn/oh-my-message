@@ -70,7 +70,7 @@ All three follow your Mac's light or dark mode. In Korean, each look uses its ap
 - **Pick a chat.** The sidebar lists Instagram DMs, then KakaoTalk chats. In the Claude Code look, **Search** shows only KakaoTalk and **Artifacts** shows only Instagram.
 - **Send.** Press <kbd>Return</kbd> to send and <kbd>Shift</kbd>+<kbd>Return</kbd> for a new line.
 - **Send files.** Drop, paste or use **+** to attach photos, videos and files. A preview shows before sending.
-- **Use KakaoTalk itself.** Click KakaoTalk in the Dock. Its hidden windows come back where they were, and hide again when you return here.
+- **Use KakaoTalk itself.** Click KakaoTalk in the Dock. Its hidden windows come back where they were, and hide again when you return here. While you're in KakaoTalk, oh-my-message doesn't hide or reopen its windows.
 - **The window.** <kbd>⌘</kbd><kbd>\</kbd> collapses the sidebar, and you drag the top bar to move the window. The slider at the top right makes the window see-through.
 - **Refresh.** A chat updates by itself when new messages arrive, and while it reads, the design's "generating" indicator shows below the messages. Below the last message, ↻ shows when the chat was last checked; click it to refresh by hand. It turns into a check when done.
 - **Text size.** <kbd>⌘</kbd><kbd>+</kbd> makes it bigger, <kbd>⌘</kbd><kbd>-</kbd> smaller, <kbd>⌘</kbd><kbd>0</kbd> back to default. It's remembered next time.
@@ -159,7 +159,7 @@ Errors show as a card: the bold red line says what happened, the line below says
 <details>
 <summary><b>I can only see a few earlier messages</b></summary>
 
-A chat opens with its latest 30 messages; scroll to the top to load 30 more at a time, up to 200 on Instagram and 50 on KakaoTalk. KakaoTalk hands over only its latest 50 messages, so look at older ones in KakaoTalk.
+A chat opens with its latest 30 messages; each time you scroll to the top it loads 30 more, up to 200. For KakaoTalk this scrolls the hidden chat window up so it loads earlier messages, so it takes a few seconds as you go further. Look at anything older in KakaoTalk or Instagram.
 </details>
 
 ## Feedback
