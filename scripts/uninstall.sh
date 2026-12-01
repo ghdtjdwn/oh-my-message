@@ -10,7 +10,7 @@ TOKEN="$(cat "$HOME/.cache/oh-my-message/token" 2>/dev/null || true)"
   -d '{"hide_kakao":false}' http://127.0.0.1:8765/settings >/dev/null 2>&1 || true
 osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true
 pkill -f "$AGENT_DIR/oh-my-message Agent.app" 2>/dev/null || true
-pkill -f "omm serve" 2>/dev/null || true
+pkill -f "python.*omm serve" 2>/dev/null || true  # "omm serve"만 쓰면 이 문자열을 담은 다른 프로세스까지 잡힘
 rm -rf "$HOME/Applications/$APP_NAME.app" "$AGENT_DIR" "$HOME/.cache/oh-my-message"
 [ -L "$HOME/.local/bin/omm" ] && rm -f "$HOME/.local/bin/omm"
 for id in dev.ohmymessage.agent dev.ohmymessage.app; do
