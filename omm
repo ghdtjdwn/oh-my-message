@@ -20,6 +20,7 @@ import queue
 import random
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -59,6 +60,7 @@ def front_app():
 
 BUSY_FLAG = DATA / "ax-busy"
 KAKAO_APP = "com.kakao.KakaoTalkMac"
+LOCKED_APP = "com.apple.loginwindow"  # 화면이 잠겼을 때 맨 앞 앱
 MAIN_ERRS = ("context menu", "main chat-list window", "expected menu")  # 방을 열지 못함(보낸 것 없음): 메인 창 문제
 WINDOWS = {"main_shown": 0.0, "opened": 0.0}  # 메인 창을 마지막으로 확인한 때, 카톡 창이 마지막으로 새로 열린 때(kakao-axwatch가 알림)
 
@@ -218,6 +220,7 @@ def clean(s):
 
 
 CHILDREN = []  # notif-watch 등 자식 프로세스: 서버가 끝날 때 같이 끝냄
+SERVING = []  # 웹 서버로 떠 있으면 그 포트(끝날 때 숨긴 카톡 창을 꺼낼지 판단)
 
 
 def guarded(what, fn, *args, **kw):
@@ -234,6 +237,12 @@ def stop_children(*_):
         if c.poll() is None:
             c.terminate()
     BUSY_FLAG.unlink(missing_ok=True)  # 남으면 도우미가 카톡 창을 꺼내지 않음
+    if SERVING and PARK_FLAG.exists() and AXWATCH.exists():
+        # 에이전트가 꺼지거나 앱을 제거하면 숨긴 카톡 창이 화면 밖에 남아 Dock을 눌러도 안 보임:
+        # 15초 동안 서버가 다시 안 뜨면(다시 띄우기는 보통 5초 안) 창을 화면 안으로 꺼내 둠
+        subprocess.Popen(["/bin/sh", "-c", f"i=0; while [ $i -lt 15 ]; do sleep 1; /usr/bin/nc -z 127.0.0.1 {SERVING[0]} && exit 0; i=$((i+1)); done; "
+                          f"{shlex.quote(str(AXWATCH))} unpark"],
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os._exit(0)
 
 
@@ -295,7 +304,7 @@ def kakao_hint(err, fallback=KAKAO_FAIL):
     if m:
         return (f"KakaoTalk has {m.group(2)} chats named “{m.group(1)}”, so it can't tell which one to open. "
                 "Rename one of them in KakaoTalk (Chatroom Settings → Name, only you see it), then reopen it here.")
-    if ("another desktop" in err or "other Space" in err or "chat_window_on_other_space" in err):
+    if "another desktop" in err or "chat_window_on_other_space" in err:  # 파일 선택 창은 다른 데스크톱의 채팅창에서 동작하지 않음
         return "Photos and files need the KakaoTalk chat window on the current desktop. Turn on \"KakaoTalk on all desktops\" in Settings, or close that chat window and send again."
     if "main chat-list window is minimized" in err:
         return "KakaoTalk's main window is minimized. Click KakaoTalk in the Dock to bring it back, then try again."
@@ -313,7 +322,7 @@ def kakao_hint(err, fallback=KAKAO_FAIL):
         return "KakaoTalk didn't respond in time. If it looks frozen, quit and reopen it, then press Retry."
     if "Failed to decrypt KakaoTalk database" in err or "Is KakaoTalk installed and logged in" in err:
         return "Couldn't read KakaoTalk. Make sure KakaoTalk is open and signed in, then press Retry."
-    if "chat window did not open" in err:
+    if "chat window did not open" in err or "did not open in time" in err:
         return "KakaoTalk didn't open this chat in time. Press Retry."
     return f"{fallback}\n{err}"
 
@@ -403,7 +412,7 @@ def all_settings():
     d = load_json(SETTINGS_FILE, {})
     name, plan = profile(d)
     return {"ig_media": bool(d.get("ig_media")), "hide_kakao": bool(d.get("hide_kakao", True)),
-            "theme": d.get("theme", "code"), "opacity": d.get("opacity", 100),
+            "keep_windows": bool(d.get("keep_windows")), "theme": d.get("theme", "code"), "opacity": d.get("opacity", 100),
             "profile_name": name, "profile_plan": plan, "onboarded": bool(d.get("onboarded")),
             "tutorial_done": bool(d.get("tutorial_done")), "lang": d.get("lang", "auto")}
 
@@ -1070,27 +1079,45 @@ def kakao_windows(action, *args):
 
 
 # 화면에서 보고 있는 카톡 방(홈·인스타면 None, 화면이 아직 알리지 않았으면 False)과, 방을 열 때마다 올리는 번호
-FOCUS = {"room": False, "gen": 0, "lock": threading.Lock()}
+# opened: keep_windows 설정으로 열어 둔 방(이 앱이 연 것만. 앱을 떠날 때 이것만 닫음)
+FOCUS = {"room": False, "gen": 0, "lock": threading.Lock(), "opened": set()}
 
 
 def set_focus(room):
-    """화면이 방을 엶: 그 방 창만 남기고 다른 카톡 채팅창을 닫음(뒤에서). 이번 열기의 번호를 돌려줌."""
+    """화면이 방을 엶: 그 방 창만 남기고 다른 카톡 채팅창을 닫음(뒤에서). 이번 열기의 번호를 돌려줌.
+    설정 keep_windows가 켜져 있으면 여기서는 닫지 않고, 사용자가 이 앱을 떠날 때(close_on_leave) 닫음:
+    그동안 본 방은 창이 열려 있어 다시 열 때 4초가 아니라 0.3초."""
     FOCUS["gen"] += 1
     if FOCUS["room"] != room:
         FOCUS["room"] = room
-        threading.Thread(target=guarded, args=("close chat windows", kakao_close_others), daemon=True).start()
+        if not setting("keep_windows"):
+            close_others_soon()
+        elif room:
+            FOCUS["opened"].add(room)
     return FOCUS["gen"]
 
 
-def kakao_close_others():
+def close_others_soon(only_opened=False):
+    threading.Thread(target=guarded, args=("close chat windows", kakao_close_others, only_opened), daemon=True).start()
+
+
+def kakao_close_others(only_opened=False):
     """보고 있는 카톡 방 창만 남기고 다른 채팅창을 닫음(방을 옮기거나 홈·인스타로 갈 때).
-    닫을 때 보는 방을 다시 확인해, 빠르게 옮겨 다녀도 마지막에 고른 방 창은 남김."""
+    닫을 때 보는 방을 다시 확인해, 빠르게 옮겨 다녀도 마지막에 고른 방 창은 남김.
+    only_opened: 이 앱이 열어 둔 방(FOCUS["opened"])만 닫음. 앱을 떠날 때 씀: 사용자가 카톡에서 방금 연 창(알림을 눌러 연 방 등)은 닫지 않음."""
     if not AXWATCH.exists() or os.environ.get("OMM_DEMO"):  # 데모는 진짜 카톡 창을 건드리지 않음
         return
     with FOCUS["lock"], KakaoBusy(main=False, restore="opened"):
         keep = FOCUS["room"]
-        r = kakao_windows("close-others", *([keep] if keep else []))
-    for title in r.stdout.splitlines() if r else []:
+        if only_opened:
+            closed = sorted(FOCUS["opened"] - {keep})
+            for title in closed:
+                kakao_windows("close", title)
+        else:
+            r = kakao_windows("close-others", *([keep] if keep else []))
+            closed = r.stdout.splitlines() if r else []
+        FOCUS["opened"] &= {keep}
+    for title in closed:
         DUP_OPEN.pop(title, None)  # 같은 이름 방: 닫았으니 고른 방 기억도 지움
 
 
@@ -1436,6 +1463,15 @@ def serve(port=WEB_PORT):
         """열린 카톡 채팅창에 줄이 늘었음. 같은 이름 방은 어느 쪽인지 몰라 화면이 다시 읽게 둠."""
         if sum(r["room"] == room for r in rooms_state["rooms"] or []) > 1:
             return publish_change(p, room)
+        front = front_app()
+        if front == LOCKED_APP:
+            return  # 화면이 잠김: 읽으면 실패해 화면에 오류가 남음. 돌아오면 화면이 다시 읽음
+        if FOCUS["room"] not in (False, room):
+            # 보고 있지 않은 방(창을 열어 두는 설정, 또는 사용자가 카톡에서 연 창): 읽으면 보는 방의 읽기·보내기가 그 뒤에 줄을 섬.
+            # 읽지 않고 사이드바에 새 메시지 표시만(사용자가 카톡에서 직접 보고 있으면 표시하지 않음)
+            if front != KAKAO_APP:
+                publish_event({"type": "change", "p": p, "room": room, "messages": None, "unseen": True})
+            return
         threading.Thread(target=read_and_push, args=(p, room), daemon=True).start()
 
     def publish(p, room, title, sender, text, pick=None):
@@ -1492,9 +1528,12 @@ def serve(port=WEB_PORT):
                 gen = set_focus(room if q.get("p") == "k" else None) if q.get("focus") else None
                 if q.get("cached"):  # 방을 열자마자 보여 줄 마지막 대화(없으면 null). 곧 30개를 읽어 맞추므로 같은 개수만
                     return self.reply({"messages": (history_mem.get(hkey) or [])[-30:] or None})
-                # 보조 확인(15초마다): 사용자가 카톡을 직접 쓰는 중이면 카톡을 건드리지 않음(창이 다시 열리거나 숨겨지지 않게)
-                if q.get("poll") and q.get("p") == "k" and front_app() == KAKAO_APP:
-                    return self.reply({"skipped": True})
+                if q.get("p") == "k" and not q.get("focus"):
+                    # 새로 고침: 화면이 잠겨 있으면 카톡 창을 열 수 없어 실패하므로 건너뜀(돌아오면 화면이 바로 다시 읽음).
+                    # 보조 확인(15초마다)은 사용자가 카톡을 직접 쓰는 중에도 건너뜀(창이 다시 열리거나 숨겨지지 않게)
+                    front = front_app()
+                    if front == LOCKED_APP or (q.get("poll") and front == KAKAO_APP):
+                        return self.reply({"skipped": True})
                 if q.get("p") == "k":
                     prev = history_mem.get(hkey)
                     # 방을 빠르게 옮겨 다니면 떠난 방 읽기(처음 여는 방은 4초)가 줄을 막고 닫은 창을 다시 엶: 차례가 왔을 때 떠난 방이면 읽지 않음.
@@ -1531,13 +1570,24 @@ def serve(port=WEB_PORT):
                 return self.upload(g[1], n)
             if g[0] == "/settings":
                 body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
-                for k, kind in (("ig_media", bool), ("theme", str), ("opacity", (int, float)), ("profile_name", str),
+                for k, kind in (("ig_media", bool), ("keep_windows", bool), ("theme", str), ("opacity", (int, float)), ("profile_name", str),
                                 ("profile_plan", str), ("onboarded", bool), ("hide_kakao", bool), ("tutorial_done", bool), ("lang", str)):
                     if isinstance(body.get(k), kind):
                         set_setting(k, body[k])
                 if isinstance(body.get("hide_kakao"), bool):
                     apply_hide_kakao(body["hide_kakao"])
+                if body.get("keep_windows") is False and FOCUS["room"] is not False:
+                    close_others_soon()  # 끄면 그동안 열어 둔 창을 바로 닫음
                 return self.reply(all_settings())
+            if g[0] == "/leave":  # 사용자가 이 앱을 떠남: 창을 열어 두는 설정이면 이 앱이 열어 둔 방을 닫음(지금 보는 방은 두기)
+                body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+                if setting("keep_windows"):
+                    if FOCUS["room"] is False:  # 서버가 다시 뜬 뒤 처음: 무엇을 열어 뒀는지 모르므로 보는 방 말고 모두 닫음
+                        FOCUS["room"] = body.get("room") if body.get("p") == "k" and isinstance(body.get("room"), str) else None
+                        close_others_soon()
+                    else:
+                        close_others_soon(only_opened=True)
+                return self.reply({"ok": True})
             if g[0] == "/focus":  # 화면이 연 방(카톡이면 그 창만 남기고 나머지 카톡 채팅창을 닫음)
                 body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
                 set_focus(body.get("room") if body.get("p") == "k" and isinstance(body.get("room"), str) else None)
@@ -1673,17 +1723,52 @@ def serve(port=WEB_PORT):
 
     kakao_ids = load_json(KAKAO_IDS, {})  # 알림의 방 번호 → 방 이름(이름이 하나뿐인 방만)
 
+    notif_q, notif_lock = queue.Queue(), threading.Lock()
+
+    def apply_notification(n, read_top):
+        """카톡 알림 → 그 방을 맨 위로 올리고 알림(판단은 resolve_notification). 찾은 방 이름(못 찾으면 None)."""
+        with notif_lock:  # 두 스레드(바로 처리·줄 세운 처리)가 방 목록을 번갈아 고치지 않게
+            room, pick, group, rooms, remember = resolve_notification(n, rooms_state["rooms"] or [], kakao_ids, read_top)
+            if remember:
+                kakao_ids[remember] = room
+                save_json(KAKAO_IDS, kakao_ids)
+            if rooms is not None:
+                set_rooms(rooms)
+            if room:  # 못 찾았으면 목록 순서·안 읽음 수만 맞춤
+                publish("k", room, room, n["title"] if group else None, n["text"], pick)
+            return room
+
     def kakao_notified(n):
-        """카톡 알림 → 그 방을 맨 위로 올리고 알림(판단은 resolve_notification)."""
-        room, pick, group, rooms, remember = resolve_notification(n, rooms_state["rooms"] or [], kakao_ids,
-                                                                  lambda k: kakao_top(k)[0])
-        if remember:
-            kakao_ids[remember] = room
-            save_json(KAKAO_IDS, kakao_ids)
-        if rooms is not None:
-            set_rooms(rooms)
-        if room:  # 못 찾았으면 목록 순서·안 읽음 수만 맞춤
-            publish("k", room, room, n["title"] if group else None, n["text"], pick)
+        """방 번호를 아는 방(이름이 하나뿐)은 카톡을 건드리지 않으므로 바로 처리. 나머지는 줄을 세움:
+        파일 전송(최대 15분)처럼 카톡 조작이 길어도 아는 방 알림은 밀리지 않고, 알림 스트림도 막히지 않음."""
+        room = kakao_ids.get(str(n.get("chat_id") or ""))
+        if room and sum(r["room"] == room for r in rooms_state["rooms"] or []) == 1 and apply_notification(n, lambda k: None):
+            inline.append((time.time(), room))
+            del inline[:-20]
+            return
+        notif_q.put(n)
+
+    inline = []  # 방금 바로 처리한 알림(시각, 방): 줄 세운 처리가 그 전에 읽은 목록으로 순서를 되돌리지 않게
+
+    def notif_worker():
+        """방 번호를 모르는 알림: 방 목록 위쪽을 읽어 찾음. 밀려 있으면 한 번 읽은 것으로 함께 처리(알림마다 1초씩 읽지 않음)."""
+        while True:
+            batch = [notif_q.get()]
+            while not notif_q.empty() and len(batch) < 20:
+                batch.append(notif_q.get())
+            started = time.time()
+            top = guarded("kakao rooms", lambda: kakao_top(8 + len(batch) - 1)[0])
+            if not top:  # 한 번 실패로 묶음 전체를 잃지 않게
+                time.sleep(1)
+                top = guarded("kakao rooms", lambda: kakao_top(8 + len(batch) - 1)[0])
+            for n in batch:
+                guarded("kakao notification", apply_notification, n, lambda k: top)
+            newer = [room for t, room in inline if t >= started]  # 읽는 사이 온 알림의 방: 읽은 목록보다 새것이므로 다시 맨 위로
+            if newer:
+                with notif_lock:
+                    rooms = rooms_state["rooms"] or []
+                    front = [r for name in reversed(newer) for r in rooms if r["room"] == name]
+                    set_rooms(number_duplicates(front + [r for r in rooms if r not in front]))
 
     signal.signal(signal.SIGTERM, stop_children)
     apply_hide_kakao(bool(setting("hide_kakao", True)))
@@ -1697,6 +1782,7 @@ def serve(port=WEB_PORT):
     else:
         sys.exit("port %d in use by another server" % port)
     srv.daemon_threads = True
+    SERVING.append(port)
     # 포트를 잡은 뒤에(살아 있는 다른 서버의 것을 지우지 않게) 지난 서버가 갑자기 끝나며 남긴 것을 정리
     BUSY_FLAG.unlink(missing_ok=True)  # '조작 중' 표시: 남으면 도우미가 카톡 창을 꺼내지 않음
     shutil.rmtree(UPLOADS, ignore_errors=True)  # 보내다 만 임시 파일
@@ -1727,7 +1813,7 @@ def serve(port=WEB_PORT):
     IG.on_message = ig_message
     IG.on_inbox = ig_inbox_changed
     IG.start()
-    for f, a in ((rooms_loop, ()), (kakao_tail, (kakao_notified,)), (kakao_changes, (kakao_changed,))):
+    for f, a in ((rooms_loop, ()), (kakao_tail, (kakao_notified,)), (kakao_changes, (kakao_changed,)), (notif_worker, ())):
         threading.Thread(target=f, args=a, daemon=True).start()
     srv.serve_forever()
 
@@ -1882,6 +1968,9 @@ def selftest():
     assert kakao_hint("chat 'x' not found") == KAKAO_FAIL + "\nchat 'x' not found"
     assert kakao_hint("KakaoTalk is not running (`com.kakao.KakaoTalkMac` not found) / Launch it").startswith("KakaoTalk is closed.")
     assert kakao_hint(None) is None
+    assert kakao_hint("could not find KakaoTalk's main chat-list window (closed, or on another Space where no Accessibility client has seen it yet)").startswith("Could not open this chat")
+    assert kakao_hint("the 'x' chat window is on another desktop, where KakaoTalk's file panel takes no choice").startswith("Photos and files")
+    assert kakao_hint("exact chat window 'x' did not open in time (it may have opened on another Space)").startswith("KakaoTalk didn't open this chat in time")
     # 같은 이름 방 번호·제목
     rs = number_duplicates([kakao_room({"name": "a"}), kakao_room({"name": "b", "members": 3}), kakao_room({"name": "a", "members": 2}),
                             kakao_room({"name": "c"}), kakao_room({"name": "c"})])
@@ -1940,6 +2029,37 @@ def selftest():
         assert kakao_recent("r", m("1", "2"), skip=lambda: True) == (None, STALE)
     finally:
         globals()["kakao_history"] = real
+    # 인스타 도우미 재시도: 연결이 한 번도 안 되면 간격을 두 배씩(최대 10분), 연결됐다 끊기면 10초, 다시 로그인해야 하면 로그인까지 기다림
+    class Stop(Exception):
+        pass
+
+    def run_ig(results):
+        ig_, waits, it = Instagram(), [], iter(results)
+
+        def cycle():
+            r = next(it, Stop)
+            if r is Stop:
+                raise Stop
+            ig_.was_ready = r == "ready"
+            return "login" if r == "login" else None
+        ig_._cycle = cycle
+        ig_.relogin = type("Ev", (), {"wait": lambda self, t=None: waits.append(t), "clear": lambda self: None})()
+        real_guarded = globals()["guarded"]
+        globals()["guarded"] = lambda what, fn, *a, **k: fn(*a, **k)  # Stop이 삼켜지지 않게
+        try:
+            ig_._run()
+        except Stop:
+            pass
+        finally:
+            globals()["guarded"] = real_guarded
+        return waits
+    assert run_ig([None] * 8) == [20, 40, 80, 160, 320, 600, 600, 600]
+    assert run_ig([None, None, "ready", None]) == [20, 40, 10, 20]
+    assert run_ig([None, "login"]) == [20, None]
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()) as out:  # 예외를 삼키고 한 줄만 기록
+        assert guarded("selftest", lambda: 1 / 0) is None and "selftest failed: ZeroDivisionError" in out.getvalue()
     # 화면 JS와 인스타 도우미 문법(node가 있을 때)
     page = PAGE_FILE.read_text()
     # <head>에는 정해진 태그만(속성 따옴표가 깨지면 찌꺼기가 생겨 화면 배치가 무너짐)

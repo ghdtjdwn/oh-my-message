@@ -22,7 +22,7 @@
 | `tests/ui/*.mjs` | 헤드리스 Chrome으로 화면을 실제처럼 조작하는 시험 |
 | `docs/` | 구조(ARCHITECTURE.md), 개발·시험·주의점(DEVELOPMENT.md) |
 
-실행 중 데이터: `~/.cache/oh-my-message/`(token, settings.json, rooms.json, kakao-chat-ids.json, last.json, refused-ext.json, kakao-window-positions.json, web.log, uploads/, park-windows, ax-busy). 설정 키: `theme`, `opacity`, `ig_media`, `profile_name`, `profile_plan`, `onboarded`, `hide_kakao`. 대화 내용은 디스크에 쓰지 않는다.
+실행 중 데이터: `~/.cache/oh-my-message/`(token, settings.json, rooms.json, kakao-chat-ids.json, last.json, refused-ext.json, kakao-window-positions.json, web.log, uploads/, park-windows, ax-busy). 설정 키: `keep_windows`(본 방 창을 열어 두고 앱을 떠날 때 닫음, 기본 꺼짐), `theme`, `opacity`, `ig_media`, `profile_name`, `profile_plan`, `onboarded`, `hide_kakao`. 대화 내용은 디스크에 쓰지 않는다.
 
 ## 개발 루프
 
@@ -53,5 +53,6 @@ Swift를 고쳤을 때만 `APP_NAME=<이름> macos/build.sh`. 화면 앱은 언�
 - 같은 이름 방은 방 목록 순서(`pick`)로 구분한다. 목록 순서가 바뀐 직후엔 다른 쪽 방이 열릴 수 있지만, 보내기는 늘 화면에 보이는 그 창으로 간다.
 - 카톡은 채팅창에 불러온 대화(처음 50여 줄)만 읽힌다. 방을 열 때 30개, 맨 위로 올리면 30개씩 더(200개까지): 카톡은 `kakao-axwatch scroll-up`이 그 창을 위로 올려 더 불러오게 한 뒤 읽음(200개 읽기 약 6초).
 - 사용자가 카톡을 직접 쓰는 동안(`kakao-axwatch`의 `userInKakao`, 서버의 `front_app() == KAKAO_APP`)엔 새 창을 숨기지 않고, 15초 보조 확인을 건너뛰고, 읽기가 끝나도 앞 앱을 되돌리지 않는다(`KakaoBusy(restore="opened")`: 창이 새로 열린 조작만 되돌림).
-- 카톡 채팅창은 화면에서 보는 방 하나만 열어 둔다: 방을 옮기거나 홈·인스타로 가면 `/focus` → `kakao-axwatch close-others`가 나머지 채팅창을 닫음. 그래서 다시 여는 방은 약 4초.
+- 카톡 채팅창은 화면에서 보는 방 하나만 열어 둔다: 방을 열면(`/history?focus=1`) 또는 홈·인스타로 가면(`/focus`) `kakao-axwatch close-others`가 나머지 채팅창을 닫음. 그래서 다시 여는 방은 약 4초. 설정 `keep_windows`를 켜면 방을 옮길 때는 닫지 않고 앱이 포커스를 잃을 때(`/leave`) 이 앱이 연 방만 닫음(다시 열기 0.1~1.8초). 보고 있지 않은 방의 창이 바뀌면 읽지 않고 사이드바에 표시만 함(`unseen`).
+- 서버가 SIGTERM으로 끝나고 8초 안에 다시 뜨지 않으면(에이전트 종료·제거) 숨긴 카톡 창을 화면 안으로 꺼낸다(`stop_children`이 띄워 두는 `kakao-axwatch unpark`).
 - 처음 여는 카톡 방은 새 창이 0.15초쯤 보인다(카톡이 새 창을 화면 안·맨 앞에 띄움). 닫힌 방을 다시 열 때도 보인다.
