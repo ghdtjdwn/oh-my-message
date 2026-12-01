@@ -72,6 +72,7 @@ All three follow your Mac's light or dark mode. In Korean, each look uses its ap
 - **Send files.** Drop, paste or use **+** to attach photos, videos and files. A preview shows before sending.
 - **Use KakaoTalk itself.** Click KakaoTalk in the Dock. Its hidden windows come back where they were, and hide again when you return here.
 - **The window.** <kbd>⌘</kbd><kbd>\</kbd> collapses the sidebar, and you drag the top bar to move the window. The slider at the top right makes the window see-through.
+- **Text size.** <kbd>⌘</kbd><kbd>+</kbd> makes it bigger, <kbd>⌘</kbd><kbd>-</kbd> smaller, <kbd>⌘</kbd><kbd>0</kbd> back to default. It's remembered next time.
 
 ### 5. Settings
 
@@ -81,6 +82,7 @@ The button at the top right opens Settings:
 - **Connections** shows the status of KakaoTalk, the permissions and Instagram, with a fix-it button next to anything that isn't ready.
 - **Other settings:** look, language, profile name and KakaoTalk window hiding.
 - **Experimental:** sending Instagram photos and videos is a separate opt-in. It explains the risk before it turns on.
+- **Feedback:** **Report a problem** and **Suggest or ask** open a GitHub issue form. A problem report fills in your macOS and KakaoTalk versions.
 
 ## Requirements
 
@@ -140,6 +142,18 @@ They are listed separately, with the member count for group chats. Pick the one 
 
 Verify it in the Instagram app, then log in again from Settings.
 </details>
+
+<details>
+<summary><b>"KakaoTalk's input box for this chat already has unsent text"</b></summary>
+
+If that chat's input box in KakaoTalk still holds text you didn't send, oh-my-message won't overwrite it and stops. Click **Move it here and send** next to the error: the leftover text moves into oh-my-message's input box and your message goes out. Or clear or send it in KakaoTalk, then **Retry**.
+</details>
+
+## Feedback
+
+Something broken, a feature you want, or a question? Open a [GitHub issue](https://github.com/ghdtjdwn/oh-my-message/issues/new/choose). Every issue is read, and fixes and good ideas go into the next version. You can also open one from **Settings → Feedback** in the app.
+
+Please keep chat contents, chat names, phone numbers and other personal data out of issues. Screenshots from `./omm demo` or redacted ones are welcome.
 
 ## Update and uninstall
 

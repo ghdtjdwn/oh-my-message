@@ -32,8 +32,9 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import platform
 import plistlib
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 HERE = Path(os.path.realpath(__file__)).parent  # 저장소 폴더: helpers/가 여기 있음
 # 토큰·설정·방 목록 캐시·업로드 임시 파일. OMM_DATA로 바꿀 수 있음(데모 모드는 임시 폴더를 씀)
@@ -62,8 +63,8 @@ BUSY_FLAG = DATA / "ax-busy"
 class KakaoBusy:
     """카톡 조작 구간: 작업 중 표시(도우미가 이때 카톡이 앞에 와도 창을 꺼내지 않음),
     끝났는데 카톡이 앞에 남아 있으면 원래 앞에 있던 앱으로 되돌림."""
-    def __init__(self, wait=True):
-        self.wait = wait
+    def __init__(self, wait=True, main=True):
+        self.wait, self.main = wait, main
 
     def __enter__(self):
         if not AX.acquire(blocking=self.wait):
@@ -72,7 +73,7 @@ class KakaoBusy:
         self.token = str(time.time_ns())
         BUSY_FLAG.write_text(self.token)
         self.front = front_app()
-        if PARK_FLAG.exists():  # 숨기기 중: 사용자가 닫은 메인 창은 다시 띄워 숨겨 둠(방 목록·방 열기에 필요)
+        if self.main and PARK_FLAG.exists():  # 숨기기 중: 사용자가 닫은 메인 창은 다시 띄워 숨겨 둠(방 목록·방 열기에 필요)
             kakao_windows("show-main")
         return True
 
@@ -125,14 +126,14 @@ def kakao_open_pick(room, pick):
     return err
 
 
-def kakao_run(room, pick, cmd, timeout=90):
+def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None):
     """카톡 명령 실행(카톡 조작 구간 안에서). 같은 이름 방이면 고른 방 창부터 맞추고,
     사용자가 카톡에서 같은 이름 창을 바꿔 열어 거절되면(보낸 것 없음) 한 번 다시 맞춰 시도."""
-    with KakaoBusy():
+    with KakaoBusy(main=main):
         for attempt in (1, 2):
             err = kakao_open_pick(room, pick)
             if not err:
-                data, err = run_json(cmd, timeout=timeout)
+                data, err = run_json(cmd, timeout=timeout, stderr=stderr)
             if attempt == 2 or not err:
                 break
             if "main chat-list window is minimized" in err and PARK_FLAG.exists():
@@ -198,12 +199,14 @@ def load_last():
         return None
 
 
-def run_json(cmd, timeout=90):
-    """(data, err). openkakao 오류는 {"error": {...}}, instagram-cli는 {"ok": bool, ...}."""
+def run_json(cmd, timeout=90, stderr=None):
+    """(data, err). openkakao 오류는 {"error": {...}}, instagram-cli는 {"ok": bool, ...}. stderr: 리스트면 stderr를 담아 줌."""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, str(e)
+    if stderr is not None:
+        stderr.append(r.stderr or "")
     try:
         out = json.loads(r.stdout)
     except ValueError:
@@ -228,6 +231,10 @@ def ig(*args, timeout=60):
 
 def kakao_hint(err):
     """새 채팅창 열기는 카톡 메인 창이 지금 보는 데스크톱에 있어야 됨 (openkakao-cli 제약)."""
+    if err and "composer already holds a" in err:
+        return DRAFT_ERR
+    if err and "neither 전송 nor Return sent the message" in err:
+        return "KakaoTalk didn't take the message, so nothing was sent. Try again."
     m = re.search(r"chat name '(.+?)' matches (\d+) chats", err or "")
     if m:
         return (f"KakaoTalk has {m.group(2)} chats named “{m.group(1)}”, so it can't tell which one to open. "
@@ -397,14 +404,22 @@ def ig_send_file(thread, path, title=None):
     return err
 
 
-def kakao_send(room, text, pick=None):
+DRAFT_ERR = "KakaoTalk's input box for this chat already has unsent text, so nothing was sent."
+
+
+def kakao_send(room, text, pick=None, discard=False):
+    """보내기 오류(없으면 None). discard: 카톡 입력창에 남은 글을 지우고 보냄 → (None, 지운 글)."""
     err = ensure_allowed(room)
     if err:
         return kakao_hint(err)
-    _, err = kakao_run(room, pick, [OKC, "local-send", "-y", "--no-prefix", "--open-if-needed",
-                                    "--json", "--", room, text])
+    log = []
+    _, err = kakao_run(room, pick, [OKC, "local-send", "-y", "--no-prefix", "--open-if-needed", "--json",
+                                    *(["--discard-draft"] if discard else []), "--", room, text], stderr=log)
     if not err:
         save_last("k", room)
+    if discard:  # openkakao가 지우기 전에 stderr에 찍어 준 글(JSON 문자열)을 돌려줘 잃지 않게 함
+        m = re.search(r"--discard-draft: clearing this draft from '.*?': (\".*\")\s*$", "".join(log), re.M)
+        return kakao_hint(err), json.loads(m.group(1)) if m else None
     return kakao_hint(err)
 
 
@@ -422,15 +437,32 @@ def hhmm(iso):
         return str(iso)
 
 
-def kakao_history(room, n=15, pick=None):
-    """(메시지 목록, err). 창이 닫힌 방은 열면서 읽음 처리됨. pick: 같은 이름 방 중 위에서부터 몇 번째."""
-    data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room])
+def kakao_history(room, n=15, pick=None, main=True):
+    """(메시지 목록, err). 창이 닫힌 방은 열면서 읽음 처리됨. pick: 같은 이름 방 중 위에서부터 몇 번째.
+    main=False: 이미 열린 창만 읽을 때 메인 창 확인(0.15초)을 건너뜀."""
+    data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main)
     if empty_chat(room, err):
         return [], None
     if err:
         return None, kakao_hint(err)
     return [{"t": m.get("time"), "from": m.get("sender"), "me": bool(m.get("outgoing")), "msg": m.get("text"),
              "file": m.get("file_name")} for m in data.get("messages") or []], None
+
+
+def msg_overlap(old, new):
+    """old 끝부분과 new 앞부분이 겹치는 개수(화면의 overlap과 같은 규칙, 시각은 비교하지 않음)."""
+    sig = lambda m: (m["me"], m["from"] or "", m["msg"] or "", m.get("file") or "")
+    a, b = [sig(m) for m in old], [sig(m) for m in new]
+    return next((k for k in range(min(len(a), len(b)), 0, -1) if a[-k:] == b[:k]), 0)
+
+
+def kakao_recent(room, prev, n=20):
+    """방금 바뀐(열린) 창은 마지막 몇 개만 읽어(20개 0.5초 → 6개 0.15초) 지난 기록 뒤에 이어 붙임. 안 이어지면 n개를 다시 읽음."""
+    msgs, err = kakao_history(room, 6, main=False)
+    if err or not prev:
+        return (msgs, err) if err else kakao_history(room, n, main=False)
+    k = msg_overlap(prev, msgs)
+    return ((prev + msgs[k:])[-n:], None) if k else kakao_history(room, n, main=False)
 
 
 def ig_history(thread, n=15):
@@ -1149,12 +1181,36 @@ def setup_action(body):
         if r.get("status") == "code":
             return {"need_code": True, "message": r.get("message") or "Enter the code Instagram sent you."}
         return {"error": CTRL.sub("", str(r.get("error") or "Login failed."))[:300]}
+    if action == "feedback":  # 문의: GitHub 이슈 양식을 엶(문제 제보는 환경 정보만 채움, 대화 내용은 넣지 않음)
+        kind = "bug" if body.get("kind") == "bug" else "idea"
+        q = {"template": f"{kind}.yml"}
+        if kind == "bug":
+            q["env"] = env_info()
+        subprocess.run(["open", f"{ISSUES_URL}?{urlencode(q)}"])
+        return {"ok": True}
     if action == "ig_logout":
         subprocess.run(["instagram-cli", "auth", "logout"], capture_output=True, text=True, timeout=60)
         IG.stop()
         IG.relogin.set()
         return {"ok": True}
     return {"error": "unknown action"}
+
+
+ISSUES_URL = "https://github.com/ghdtjdwn/oh-my-message/issues/new"
+
+
+def env_info():
+    """문제 제보에 붙일 환경(개인정보 없음): macOS·카톡 버전, 카톡 화면 언어, oh-my-message 커밋."""
+    try:
+        with open("/Applications/KakaoTalk.app/Contents/Info.plist", "rb") as f:
+            kakao = plistlib.load(f).get("CFBundleShortVersionString", "?")
+    except OSError:
+        kakao = "not installed"
+    langs = subprocess.run(["defaults", "read", "com.kakao.KakaoTalkMac", "AppleLanguages"], capture_output=True, text=True).stdout
+    m = re.search(r"\b([a-z]{2})\b", langs)  # 카톡에만 따로 정한 언어(없으면 macOS 언어를 따름)
+    lang = m.group(1) if m else "system"
+    commit = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return f"macOS {platform.mac_ver()[0]}, KakaoTalk {kakao} (UI: {lang}), oh-my-message {commit or '?'}"
 
 
 SETTINGS = {"ax": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
@@ -1205,7 +1261,7 @@ def serve(port=WEB_PORT):
         try:
             while True:
                 if p == "k":
-                    msgs, err = kakao_history(room, 20)
+                    msgs, err = kakao_recent(room, history_mem.get((p, room, None)))
                 else:
                     msgs, err = IG.history(room, 10, seen=False)  # 새 메시지 확인은 한 페이지(0.5초)면 됨
                 if not err:
@@ -1336,10 +1392,14 @@ def serve(port=WEB_PORT):
                 return self.reply({"error": "bad request"}, 400)
             pick = body.get("pick") if isinstance(body.get("pick"), int) and body.get("pick") > 0 else None
             t0 = time.time()
-            err = kakao_send(room, text, pick) if p == "k" else IG.send(room, text)
+            draft = None
+            if p == "k" and body.get("discard_draft") is True:  # 카톡 입력창에 남은 글을 지우고 보냄(지운 글은 화면으로 돌려줌)
+                err, draft = kakao_send(room, text, pick, discard=True)
+            else:
+                err = kakao_send(room, text, pick) if p == "k" else IG.send(room, text)
             if err:  # 보내기 실패만 web.log에 남김(내용·방 이름 없이)
                 print(f"{datetime.now():%m-%d %H:%M:%S} send failed p={p} {time.time() - t0:.1f}s: {err}", flush=True)
-            self.reply({"error": err} if err else {"ok": True})
+            self.reply({"error": err, "draft": err == DRAFT_ERR, "discarded": draft} if err else {"ok": True, "discarded": draft})
 
         def upload(self, q, n):
             p, room = q.get("p"), q.get("room", "")
@@ -1677,6 +1737,16 @@ def selftest():
     room, pick, _, _, remember = resolve_notification({"chat_id": 9, "title": "b", "text": "hi"},
                                                       number_duplicates([kakao_room({"name": "a"}), kakao_room({"name": "a", "members": 2})]), {}, dup_top)
     assert (room, pick, remember) == ("a", 1, None)
+    # 바뀐 창 다시 읽기: 마지막 6개가 지난 기록에 이어지면 붙이고, 안 이어지면 20개를 다시 읽음
+    m = lambda *xs: [{"t": "", "from": "a", "me": False, "msg": x} for x in xs]
+    assert msg_overlap(m("1", "2", "3"), m("2", "3", "4")) == 2 and msg_overlap(m("1"), m("2")) == 0
+    real, calls = kakao_history, []
+    try:
+        globals()["kakao_history"] = lambda room, n=15, pick=None, main=True: (calls.append(n), (m(*"3456789"[-n:]), None))[1]
+        assert [x["msg"] for x in kakao_recent("r", m("1", "2", "3", "4"))[0]] == list("123456789") and calls == [6]
+        assert [x["msg"] for x in kakao_recent("r", m("x"))[0]] == list("3456789") and calls == [6, 6, 20]
+    finally:
+        globals()["kakao_history"] = real
     # 화면 JS와 인스타 도우미 문법(node가 있을 때)
     page = PAGE_FILE.read_text()
     # <head>에는 정해진 태그만(속성 따옴표가 깨지면 찌꺼기가 생겨 화면 배치가 무너짐)

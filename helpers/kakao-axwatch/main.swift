@@ -162,6 +162,7 @@ func windowOf(_ e: AXUIElement) -> AXUIElement? {
 }
 
 var last = [String: Date]()
+var trailing = Set<String>()  // 0.4초 안에 또 바뀌어 뒤로 미룬 창
 let callback: AXObserverCallback = { _, element, note, _ in
     let n = note as String
     if n == kAXWindowCreatedNotification as String, FileManager.default.fileExists(atPath: parkFlag),
@@ -180,7 +181,17 @@ let callback: AXObserverCallback = { _, element, note, _ in
     }
     guard let w = windowOf(element), let title = str(w, kAXTitleAttribute), !title.isEmpty else { return }
     let now = Date()
-    if let t = last[title], now.timeIntervalSince(t) < 0.4 { return }  // 같은 창 이벤트는 0.4초에 한 번만
+    if let t = last[title], now.timeIntervalSince(t) < 0.4 {  // 같은 창 이벤트는 0.4초에 한 번만
+        // 버리지 않고 0.4초가 지나면 한 번 더 알림(연달아 온 마지막 메시지를 놓치지 않게)
+        if trailing.insert(title).inserted {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4 - now.timeIntervalSince(t)) {
+                trailing.remove(title)
+                last[title] = Date()
+                print("change\t\(n)\t\(title)")
+            }
+        }
+        return
+    }
     last[title] = now
     print("change\t\(n)\t\(title)")
 }

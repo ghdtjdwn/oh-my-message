@@ -1,0 +1,11 @@
+name: 제안·질문 / Idea or question
+description: 이런 기능이 있으면 좋겠어요, 이건 어떻게 하나요 / A feature you'd like, or a question
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 내용 / Details
+      description: 원하는 기능이나 궁금한 점 / What you'd like or what you're wondering
+    validations:
+      required: true
