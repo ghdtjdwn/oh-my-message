@@ -146,8 +146,9 @@ case "scroll-up":
         let before = rows()
         if before >= target { break }
         AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, 0.0 as CFNumber)
-        for _ in 0..<15 {  // 카톡이 이전 대화를 붙일 때까지(최대 1.5초)
+        for i in 0..<25 {  // 카톡이 이전 대화를 붙일 때까지(최대 2.5초). 1.5초에 한 번 더 올려 봄(느릴 때 '더 없음'으로 잘못 끝나지 않게)
             if rows() > before { break }
+            if i == 15 { AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, 0.0 as CFNumber) }
             usleep(100_000)
         }
         if rows() == before { break }  // 더 없음

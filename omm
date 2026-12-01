@@ -162,10 +162,10 @@ def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True,
     """카톡 명령 실행(카톡 조작 구간 안에서). 같은 이름 방이면 고른 방 창부터 맞추고,
     사용자가 카톡에서 같은 이름 창을 바꿔 열어 거절되면(보낸 것 없음) 한 번 다시 맞춰 시도.
     pre: 방 창을 맞춘 뒤 명령 전에 할 일. skip(): 참이면 아무것도 하지 않고 (None, STALE)."""
-    with KakaoBusy(main=main, restore=restore):
+    busy = KakaoBusy(main=main, restore=restore)
+    with busy:
         if skip and skip():
             return None, STALE
-        start = time.time()
         for attempt in (1, 2):
             err = kakao_open_pick(room, pick)
             if not err:
@@ -176,7 +176,7 @@ def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True,
                 break
             if "main chat-list window is minimized" in err and PARK_FLAG.exists():
                 kakao_windows("park")  # 숨긴 상태에선 최소화를 풀고 다시 화면 밖에 둠(보이지 않음)
-            elif any(s in err for s in MAIN_ERRS) and PARK_FLAG.exists() and WINDOWS["main_shown"] < start:
+            elif any(s in err for s in MAIN_ERRS) and PARK_FLAG.exists() and WINDOWS["main_shown"] < busy.start:
                 show_main()  # 메인 창 확인을 건너뛴 사이 사용자가 메인 창을 닫음: 다시 띄우고 한 번 더
             elif pick and same_name_refused(err):
                 DUP_OPEN.pop(room, None)
@@ -518,9 +518,13 @@ def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None):
     main=False: 이미 열린 창만 읽을 때 메인 창 확인(0.15초)을 건너뜀.
     older: 카톡은 창에 불러온 대화(처음 50여 줄)만 읽히므로, 읽기 전에 그 창을 위로 올려 이전 대화를 더 불러오게 함.
     skip(): 줄을 서는 동안 참이 되면 읽지 않고 (None, STALE)."""
-    pre = (lambda: kakao_windows("scroll-up", room, str(n + 40))) if older else None  # 날짜 줄 등 대화 아닌 줄만큼 여유
+    def pre():  # 날짜 줄 등 대화 아닌 줄만큼 여유를 둠. 창이 닫혀 있어 못 올렸으면 열고(1개 읽기) 한 번 더
+        r = kakao_windows("scroll-up", room, str(n + 40))
+        if r is None or r.returncode != 0:
+            run_json([OKC, "ax-read", "-n", "1", "--open-if-needed", "--json", "--", room])
+            kakao_windows("scroll-up", room, str(n + 40))
     data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main,
-                          restore="opened", pre=pre, skip=skip)
+                          restore="opened", pre=pre if older else None, skip=skip)
     if err == STALE:
         return None, STALE
     if empty_chat(room, err):
@@ -538,14 +542,18 @@ def msg_overlap(old, new):
     return next((k for k in range(min(len(a), len(b)), 0, -1) if a[-k:] == b[:k]), 0)
 
 
-def kakao_recent(room, prev, n=20):
-    """방금 바뀐(열린) 창은 마지막 몇 개만 읽어(20개 0.5초 → 6개 0.15초) 지난 기록 뒤에 이어 붙임. 안 이어지면 n개를 다시 읽음."""
-    msgs, err = kakao_history(room, 6, main=False)
+def kakao_recent(room, prev, n=20, skip=None):
+    """방금 바뀐(열린) 창은 마지막 몇 개만 읽어(20개 0.5초 → 6개 0.15초) 지난 기록 뒤에 이어 붙임. 안 이어지면 n개를 다시 읽음.
+    이어 붙이는 조건: 2개 넘게 겹침(1개는 "ㅋㅋ"·사진처럼 우연히 같을 수 있어, 그사이 6개 넘게 온 걸 놓칠 수 있음),
+    그리고 6개가 전부 같은 메시지가 아님(몇 개가 새로 왔는지 알 수 없음)."""
+    msgs, err = kakao_history(room, 6, main=False, skip=skip)
     if err or not prev:
-        return (msgs, err) if err else kakao_history(room, n, main=False)
+        return (msgs, err) if err else kakao_history(room, n, main=False, skip=skip)
     k = msg_overlap(prev, msgs)
-    same = len({(m["me"], m["from"], m["msg"], m.get("file")) for m in msgs}) == 1  # 같은 사진·이모티콘이 연달아 온 경우
-    return ((prev + msgs[k:])[-n:], None) if k and not (same and k == len(msgs)) else kakao_history(room, n, main=False)
+    same = len({(m["me"], m["from"], m["msg"], m.get("file")) for m in msgs}) == 1
+    if k >= min(2, len(msgs)) and not (same and k == len(msgs)):
+        return (prev + msgs[k:])[-n:], None
+    return kakao_history(room, n, main=False, skip=skip)
 
 
 def ig_history(thread, n=15):
@@ -1061,14 +1069,17 @@ def kakao_windows(action, *args):
         return None
 
 
-FOCUS = {"room": False, "lock": threading.Lock()}  # 화면에서 보고 있는 카톡 방(홈·인스타면 None, 화면이 아직 알리지 않았으면 False)
+# 화면에서 보고 있는 카톡 방(홈·인스타면 None, 화면이 아직 알리지 않았으면 False)과, 방을 열 때마다 올리는 번호
+FOCUS = {"room": False, "gen": 0, "lock": threading.Lock()}
 
 
 def set_focus(room):
-    """화면이 보는 방이 바뀜: 그 방 창만 남기고 다른 카톡 채팅창을 닫음(뒤에서)."""
+    """화면이 방을 엶: 그 방 창만 남기고 다른 카톡 채팅창을 닫음(뒤에서). 이번 열기의 번호를 돌려줌."""
+    FOCUS["gen"] += 1
     if FOCUS["room"] != room:
         FOCUS["room"] = room
         threading.Thread(target=guarded, args=("close chat windows", kakao_close_others), daemon=True).start()
+    return FOCUS["gen"]
 
 
 def kakao_close_others():
@@ -1386,9 +1397,12 @@ def serve(port=WEB_PORT):
 
     def remember(key, msgs):
         """방금 읽은 대화를 기억. 지난 기록의 끝과 이어지면 뒤에 붙여(새로 고침·push는 6~20개만 읽음) 긴 기록을 유지."""
-        prev = history_mem.get(key) or []
-        k = msg_overlap(prev, msgs) if len(msgs) < len(prev) else 0
-        history_mem[key] = (prev + msgs[k:])[-200:] if k else msgs
+        with mem_lock:  # 읽고 고쳐 쓰는 사이 다른 스레드가 끼어들면 긴 기록이 짧은 것으로 덮임
+            prev = history_mem.get(key) or []
+            k = msg_overlap(prev, msgs) if len(msgs) < len(prev) else 0
+            history_mem[key] = (prev + msgs[k:])[-200:] if k else msgs
+
+    mem_lock = threading.Lock()
 
     reading, reading_lock = set(), threading.Lock()
 
@@ -1475,8 +1489,7 @@ def serve(port=WEB_PORT):
                 pick = int(q["pick"]) if (q.get("pick") or "").isdigit() else None
                 hkey = (q.get("p"), q.get("room", ""), pick)
                 room = q.get("room", "")
-                if q.get("focus"):
-                    set_focus(room if q.get("p") == "k" else None)
+                gen = set_focus(room if q.get("p") == "k" else None) if q.get("focus") else None
                 if q.get("cached"):  # 방을 열자마자 보여 줄 마지막 대화(없으면 null). 곧 30개를 읽어 맞추므로 같은 개수만
                     return self.reply({"messages": (history_mem.get(hkey) or [])[-30:] or None})
                 # 보조 확인(15초마다): 사용자가 카톡을 직접 쓰는 중이면 카톡을 건드리지 않음(창이 다시 열리거나 숨겨지지 않게)
@@ -1484,12 +1497,13 @@ def serve(port=WEB_PORT):
                     return self.reply({"skipped": True})
                 if q.get("p") == "k":
                     prev = history_mem.get(hkey)
+                    # 방을 빠르게 옮겨 다니면 떠난 방 읽기(처음 여는 방은 4초)가 줄을 막고 닫은 창을 다시 엶: 차례가 왔을 때 떠난 방이면 읽지 않음.
+                    # 방을 여는 요청은 그 뒤에 다른 방을 열었는지로(다른 창의 화면과 섞여도 자기 방은 읽게), 새로 고침은 방 이름으로 판단
+                    left = (lambda: FOCUS["gen"] != gen) if gen else (lambda: FOCUS["room"] not in (False, room))
                     if n <= 20 and prev and pick is None and not q.get("older"):
                         # 새로 고침: 마지막 6개만 읽어 지난 기록 뒤에 이어 붙임(20개를 다 읽는 것보다 3배쯤 빠름)
-                        msgs, err = kakao_recent(room, prev, n)
+                        msgs, err = kakao_recent(room, prev, n, skip=left)
                     else:
-                        # 방을 빠르게 옮겨 다니면 떠난 방 읽기(처음 여는 방은 4초)가 줄을 막음: 차례가 왔을 때 떠난 방이면 읽지 않음
-                        left = lambda: FOCUS["room"] not in (False, room)
                         msgs, err = kakao_history(room, n, pick, older=bool(q.get("older")), skip=left)
                     if err == STALE:
                         return self.reply({"stale": True})
@@ -1671,8 +1685,6 @@ def serve(port=WEB_PORT):
             publish("k", room, room, n["title"] if group else None, n["text"], pick)
 
     signal.signal(signal.SIGTERM, stop_children)
-    BUSY_FLAG.unlink(missing_ok=True)  # 지난 서버가 갑자기 끝나며 남긴 '조작 중' 표시(남으면 카톡 창을 꺼내지 않음)
-    shutil.rmtree(UPLOADS, ignore_errors=True)  # 보내다 만 임시 파일
     apply_hide_kakao(bool(setting("hide_kakao", True)))
     # 앞 서버가 아직 포트를 놓지 않았을 수 있음: 5초까지 기다렸다가, 그래도 쓰이고 있으면 그 서버를 그대로 쓰게 둠
     for _ in range(10):
@@ -1684,6 +1696,9 @@ def serve(port=WEB_PORT):
     else:
         sys.exit("port %d in use by another server" % port)
     srv.daemon_threads = True
+    # 포트를 잡은 뒤에(살아 있는 다른 서버의 것을 지우지 않게) 지난 서버가 갑자기 끝나며 남긴 것을 정리
+    BUSY_FLAG.unlink(missing_ok=True)  # '조작 중' 표시: 남으면 도우미가 카톡 창을 꺼내지 않음
+    shutil.rmtree(UPLOADS, ignore_errors=True)  # 보내다 만 임시 파일
     history_mem = {}  # (p, room, pick) → 마지막으로 읽은 대화. 메모리에만 둠(대화 내용을 디스크에 쓰지 않음)
 
     def ig_prefetch(threads):
@@ -1781,7 +1796,7 @@ def demo():
                   dict(os.environ, OMM_DEMO="1", OMM_DATA=tmp))
     chats = {name: demo_messages(c) for name, _, _, c in DEMO_KAKAO}
 
-    def history(room, n=15, pick=None):
+    def history(room, n=15, pick=None, **_):  # main·older·skip은 진짜 카톡에만 뜻이 있음
         return chats.get(room, [])[-n:], None
 
     def send(room, text, pick=None):
@@ -1911,9 +1926,16 @@ def selftest():
     assert msg_overlap(m("1", "2", "3"), m("2", "3", "4")) == 2 and msg_overlap(m("1"), m("2")) == 0
     real, calls = kakao_history, []
     try:
-        globals()["kakao_history"] = lambda room, n=15, pick=None, main=True: (calls.append(n), (m(*"3456789"[-n:]), None))[1]
-        assert [x["msg"] for x in kakao_recent("r", m("1", "2", "3", "4"))[0]] == list("123456789") and calls == [6]
+        globals()["kakao_history"] = lambda room, n=15, pick=None, **_: (calls.append(n), (m(*"3456789"[-n:]), None))[1]
+        assert [x["msg"] for x in kakao_recent("r", m("1", "2", "3", "4", "5"))[0]] == list("123456789") and calls == [6]
         assert [x["msg"] for x in kakao_recent("r", m("x"))[0]] == list("3456789") and calls == [6, 6, 20]
+        # 한 개만 겹치면 우연일 수 있어 믿지 않음, 6개가 전부 같은 메시지면 몇 개가 새로 왔는지 몰라 다시 읽음
+        assert [x["msg"] for x in kakao_recent("r", m("1", "2", "3", "4"))[0]] == list("3456789") and calls[-2:] == [6, 20]
+        globals()["kakao_history"] = lambda room, n=15, pick=None, **_: (calls.append(n), (m(*["z"] * min(n, 9)), None))[1]
+        assert len(kakao_recent("r", m(*["z"] * 8))[0]) == 9 and calls[-2:] == [6, 20]
+        # 줄 서는 동안 떠난 방: 읽지 않음
+        globals()["kakao_history"] = lambda room, n=15, pick=None, skip=None, **_: (None, STALE) if skip and skip() else (m("1"), None)
+        assert kakao_recent("r", m("1", "2"), skip=lambda: True) == (None, STALE)
     finally:
         globals()["kakao_history"] = real
     # 화면 JS와 인스타 도우미 문법(node가 있을 때)

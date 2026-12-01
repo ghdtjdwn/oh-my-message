@@ -718,8 +718,10 @@ const sig = m => (m.me ? 1 : 0) + "|" + (m.from || "") + "|" + (m.msg || "") + "
 async function api(path, body) {
   const opt = {headers: {"X-Token": TOKEN}};
   if (body) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-  if (AbortSignal.timeout) opt.signal = AbortSignal.timeout(180000);  // 서버가 멈춰도 요청이 영영 걸려 있지 않게
-  try { return await checked(await fetch(path, opt)); } catch (e) { return {error: e.name === "TimeoutError" ? "No response." : String(e)}; }
+  // 읽기는 서버가 멈춰도 영영 걸려 있지 않게 3분에 끊음. 보내기는 끊지 않음(서버는 뒤늦게 보내는데 실패로 보여 두 번 보내게 됨)
+  if (!body && AbortSignal.timeout) opt.signal = AbortSignal.timeout(180000);
+  try { return await checked(await fetch(path, opt)); }
+  catch (e) { return e.name === "TimeoutError" ? {error: "No response.", timeout: true} : {error: String(e)}; }
 }
 // 서버 토큰이 바뀌었으면(403) 화면을 새로 받아 옴
 async function checked(res) {
@@ -911,17 +913,19 @@ function overlap(old, now) {
 // poll: 놓친 메시지 대비 보조 확인(사용자가 카톡을 직접 쓰는 중이면 서버가 카톡을 건드리지 않음)
 async function refresh(r, poll) {
   if (cur !== r || document.hidden) return;
-  if (refreshing) { again = true; return refreshing; }  // 읽는 중에 또 바뀌면 끝나고 한 번 더(그 읽기가 끝날 때까지 기다림)
-  refreshing = readNow(r, poll);
-  try { await refreshing; } finally { refreshing = null; }
-  if (again) { again = false; setTimeout(() => cur && refresh(cur), 50); }  // 그사이 방을 옮겼으면 지금 방을
+  if (refreshing) { again = true; return refreshing; }  // 읽는 중에 또 바뀌면 끝나고 한 번 더(그것까지 끝나야 돌아옴)
+  refreshing = (async () => {
+    await readNow(r, poll);
+    while (again && cur) { again = false; await readNow(cur); }  // 그사이 방을 옮겼으면 지금 방을
+  })();
+  try { await refreshing; } finally { refreshing = null; again = false; }
 }
 async function readNow(r, poll) {
   refreshedAt = Date.now();
   const job = busyStart();
   const d = await api(hist(r, r.p === "i" ? 10 : 20) + (poll ? "&poll=1" : ""));  // 인스타는 한 페이지(10여 개)가 0.5초, 두 페이지면 1초
   busyEnd(job);
-  if (cur !== r || d.skipped || d.stale) return;
+  if (cur !== r || d.skipped || d.stale || (poll && d.timeout)) return;  // 보조 확인이 긴 전송 뒤에 줄 서다 끊긴 건 오류가 아님
   if (d.error || !d.messages) { refreshError(d.error || "No response.", r); return; }
   refreshError(null); stamp();
   applyMessages(r, d.messages);
@@ -1000,7 +1004,7 @@ async function openRoom(r) {
   if (cur !== r || d.stale) return;  // stale: 줄 서는 동안 다른 방에 다녀옴(새 요청이 그림)
   if (d.error) { if (!cached) { const e = el("div", "msg bot hist"); e.append(errCard(d.error)); c.prepend(e); } else refreshError(d.error, r); return; }
   refreshError(null); stamp();
-  if (d.messages.length < 30) r.full = true;  // 대화가 이게 전부: 위로 올려도 더 묻지 않음
+  if (r.p === "i" && d.messages.length < 30) r.full = true;  // 인스타: 대화가 이게 전부(카톡은 위로 올려 본 뒤 판단)
   cache.set(key(r), d.messages);
   if (d.messages.map(sig).join("\n") !== shown.join("\n")) renderHistory(d.messages, r);  // 같으면 다시 그리지 않음
 }

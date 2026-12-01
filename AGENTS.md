@@ -29,7 +29,7 @@
 1. 서버는 `omm`, 화면은 `web/index.html`을 고친다.
 2. `./omm selftest`를 돌린다(화면 JS·`igd.mjs` 문법 검사 포함).
 3. 서버만 다시 띄운다: `pkill -TERM -f 'python.*omm serve'`(`omm serve`만 쓰면 이 문자열을 담은 다른 프로세스까지 잡힘) → 에이전트가 5초 안에 다시 띄움. 앱 창은 ⌘R.
-4. 화면 시험: `tests/ui/*.mjs`(DEVELOPMENT.md 참고). 실제 전송 시험은 **나와의 채팅**에서만.
+4. 화면 시험: `tests/ui/*.mjs`(DEVELOPMENT.md 참고). 서버의 읽기·보내기 경로를 고쳤으면 `./omm demo`에서 `tests/ui/demo-chat.mjs`도 돌린다(데모는 `kakao_history` 등을 가짜로 바꿔 끼우므로 인자를 바꾸면 데모가 깨짐). 실제 전송 시험은 **나와의 채팅**에서만.
 
 Swift를 고쳤을 때만 `APP_NAME=<이름> macos/build.sh`. 화면 앱은 언제든 다시 빌드해도 된다.
 
