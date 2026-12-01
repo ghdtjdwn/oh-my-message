@@ -380,6 +380,10 @@ body.app aside.collapsed ~ main header{padding-left:84px}
     <div class="row"><b>Hide KakaoTalk windows</b><button class="switch" id="hidekakao" title="Toggle"></button></div>
     <p>Keeps KakaoTalk's windows out of sight while you use oh-my-message. Click KakaoTalk in the Dock (or ⌘Tab to it) to use it as usual: its windows come back where they were, and hide again when you return here.</p>
   </div>
+  <div class="setting">
+    <div class="row"><b>Keep chats open for faster switching</b><button class="switch" id="keepwin" title="Toggle"></button></div>
+    <p>Off: KakaoTalk chat windows close as soon as you move to another chat, so reopening one takes about 4 seconds. On: chats you've seen stay open, hidden, and reopen in under half a second; they close when you leave oh-my-message.</p>
+  </div>
   <div class="sec-title">Appearance</div>
   <div class="setting">
     <div class="row"><b>Language</b>
@@ -450,7 +454,8 @@ const KO = {
   "Opens a GitHub issue. Every issue is read, and fixes and good ideas go into the next version. A problem report fills in your macOS and KakaoTalk versions; your chats are never included.": "GitHub 이슈를 엽니다. 올라온 이슈는 모두 읽고, 고칠 점과 좋은 제안은 다음 버전에 반영합니다. 문제 제보에는 macOS·카카오톡 버전이 자동으로 채워지고, 대화 내용은 절대 들어가지 않습니다.", "Language": "언어", "Automatic (macOS)": "자동 (macOS 언어)",
   "The short walkthrough from the first launch: permissions, KakaoTalk, Instagram and the basics.": "처음 실행할 때 본 짧은 안내입니다. 권한, 카카오톡, 인스타그램, 기본 사용법을 다룹니다.",
   "Finish the steps below to start messaging. Everything stays on this Mac.": "아래 단계를 마치면 메시지를 주고받을 수 있습니다. 모든 데이터는 이 Mac에만 머뭅니다.",
-  "Hide KakaoTalk windows": "카카오톡 창 숨기기",
+  "Hide KakaoTalk windows": "카카오톡 창 숨기기", "Keep chats open for faster switching": "방을 열어 둬서 빠르게 옮기기",
+  "Off: KakaoTalk chat windows close as soon as you move to another chat, so reopening one takes about 4 seconds. On: chats you've seen stay open, hidden, and reopen in under half a second; they close when you leave oh-my-message.": "끔: 다른 방으로 옮기면 카카오톡 채팅창을 바로 닫습니다. 그래서 다시 열 때 4초쯤 걸립니다. 켬: 한 번 본 방은 숨긴 채로 열어 둬서 0.5초 안에 다시 열리고, oh-my-message를 떠날 때 닫습니다.",
   "Keeps KakaoTalk's windows out of sight while you use oh-my-message. Click KakaoTalk in the Dock (or ⌘Tab to it) to use it as usual: its windows come back where they were, and hide again when you return here.": "oh-my-message를 쓰는 동안 카카오톡 창을 보이지 않게 둡니다. Dock에서 카카오톡을 누르거나 ⌘Tab으로 가면 평소처럼 쓸 수 있습니다. 창은 원래 자리로 돌아왔다가, 여기로 돌아오면 다시 숨습니다.",
   "Instagram login": "인스타그램 로그인", "Log in": "로그인", "Log out": "로그아웃", "Cancel": "취소", "Username": "사용자 이름", "Password": "비밀번호",
   "Connecting to Instagram…": "인스타그램에 연결하는 중…", "Instagram is not connected": "인스타그램이 연결되지 않음",
@@ -960,6 +965,12 @@ function appendItems(r, added) {
     c.append(b);
   }
   cache.set(key(r), (cache.get(key(r)) || []).concat(added).slice(-60));
+  // 오래 열어 둔 방: 화면의 지난 메시지를 300개만 남기고 위쪽부터 덜어 냄(맨 아래를 보고 있을 때만. 보내는 중·실패 표시가 붙은 건 둠)
+  const all = stick ? c.querySelectorAll(":scope > .msg") : [];
+  if (all.length > 400) {
+    for (const n of [...all].slice(0, all.length - 300)) if (!n.querySelector(".status")) n.remove();
+    shown = shown.slice(-300);
+  }
   if (stick) toBottom(); else $("jump").hidden = false;
 }
 
@@ -1002,6 +1013,11 @@ async function openRoom(r) {
   }
   if (cached) renderHistory(cached, r);
   startPolling(r);
+  if (!cached && r.p === "k") {  // 기억한 대화가 없는 카톡 방: 창 여는 데만 3초 넘게 걸리므로 마지막 10개부터 보여 줌(30개를 읽는 것보다 0.7초 빠름)
+    const f = await api(hist(r, 10) + "&focus=1");
+    if (cur !== r || f.stale) return busyEnd(job);
+    if (f.messages) { cached = f.messages; renderHistory(cached, r); stamp(); }
+  }
   const d = await api(hist(r, 30) + "&focus=1");  // focus: 서버가 이 방 창만 남기고 다른 카톡 채팅창을 닫음
   busyEnd(job);
   if (cur !== r || d.stale) return;  // stale: 줄 서는 동안 다른 방에 다녀옴(새 요청이 그림)
@@ -1330,8 +1346,16 @@ $("hidekakao").onclick = async () => {
   const d = await api("/settings", {hide_kakao: !$("hidekakao").classList.contains("on")});
   $("hidekakao").classList.toggle("on", !!d.hide_kakao);
 };
+$("keepwin").onclick = async () => {
+  const d = await api("/settings", {keep_windows: !$("keepwin").classList.contains("on")});
+  if (!d.error) { keepWindows = !!d.keep_windows; $("keepwin").classList.toggle("on", keepWindows); }
+};
+// 창을 열어 두는 설정이면, 이 앱을 떠날 때 지금 보는 방 말고는 닫음
+let keepWindows = false;
+window.addEventListener("blur", () => { if (keepWindows) api("/leave", {}); });
 api("/settings").then(async d => {
   $("hidekakao").classList.toggle("on", d.hide_kakao !== false);
+  keepWindows = !!d.keep_windows; $("keepwin").classList.toggle("on", keepWindows);
   igMedia = !!d.ig_media; drawSwitch(); setOpacity(d.opacity ?? 100, false); profName = d.profile_name || ""; applyTheme(d.theme || "code");
   $("pname").value = d.profile_name || ""; $("pplan").value = d.profile_plan || "";
   // 처음 실행이면 튜토리얼, 그 뒤엔 아직 준비가 안 됐을 때 설정 패널(연결 현황)을 열어 둠

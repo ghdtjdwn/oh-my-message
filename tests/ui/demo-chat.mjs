@@ -29,6 +29,20 @@ for (const p of ["k", "i"]) {
   check(`${name} manual refresh ends with a check and no error`, await waitFor(`$("reload").classList.contains("done")`) && await js(`!($("toast") && !$("toast").hidden)`));
 }
 
+// 인스타 실시간 메시지(지금 인스타 방이 열려 있음): 화면에 이미 있는 글과 내용이 같아도 번호(id)가 새것이면 바로 보이고, 같은 번호는 한 번만
+const dup = await js(`document.querySelector('.col .msg.hist .text')?.textContent`);
+const count = `[...document.querySelectorAll('.col .msg .text')].filter(e => e.textContent === ${JSON.stringify(dup)}).length`;
+const before = await js(count);
+const live = `es.onmessage({data: JSON.stringify({type: "change", p: "i", room: cur.room, add: [{t: "10:00", from: "x", me: false, msg: ${JSON.stringify(dup)}, id: "live-1"}]})}); 1`;
+await js(live);
+check("Instagram realtime message with a repeated text shows at once", await js(count) === before + 1);
+await js(live);
+check("the same realtime message id is not shown twice", await js(count) === before + 1);
+
+// 오래 열어 둔 방: 메시지가 400개를 넘으면 화면에는 300개만 남김
+await js(`appendItems(cur, Array.from({length: 420}, (_, i) => ({t: "10:00", from: "x", me: false, msg: "bulk " + i}))); 1`);
+check("a long-open chat keeps 300 message nodes", await js(`document.querySelectorAll('.col > .msg').length`) === 300, String(await js(`document.querySelectorAll('.col > .msg').length`)));
+
 // 방을 빠르게 옮겨도 마지막에 고른 방이 그려짐(떠난 방 읽기는 서버가 건너뜀)
 const last = await js(`(() => { const ks = rooms.filter(r => r.p === "k"); ks.slice(0, 4).forEach(r => openRoom(r)); return ks[3].title; })()`);
 check("rapid switching ends on the last chat", await waitFor(`$("title").textContent === ${JSON.stringify(last)} && document.querySelectorAll('.col .msg.hist').length > 0`), last);
@@ -41,6 +55,15 @@ check("sent message appears", await waitFor(`[...document.querySelectorAll('.col
 check("send finishes without an error", await waitFor(`!document.querySelector('.col .status')`));
 await sleep(2500);  // 보낸 뒤 다시 읽혀도 중복되지 않는지
 check("sent message shows once", await js(`[...document.querySelectorAll('.col .msg .text')].filter(e => e.textContent === ${JSON.stringify(text)}).length`) === 1);
+
+// 설정: 방을 열어 두는 스위치가 저장되고, 켜면 앱을 떠날 때 서버에 알림
+await js(`$("keepwin").click(); 1`);
+check("keep-chats-open switch saves", await waitFor(`$("keepwin").classList.contains("on")`) && (await js(`api("/settings").then(d => d.keep_windows)`)) === true);
+await js(`window.__leave = 0; const realApi = api; window.api = (u, b) => { if (u === "/leave") window.__leave++; return realApi(u, b); }; window.dispatchEvent(new Event("blur")); 1`);
+check("leaving the app reports it when the switch is on", await js(`window.__leave`) === 1);
+await js(`$("keepwin").click(); 1`); await waitFor(`!$("keepwin").classList.contains("on")`);
+await js(`window.dispatchEvent(new Event("blur")); 1`);
+check("and not when it is off", await js(`window.__leave`) === 1);
 
 // 홈으로: 대화 영역이 비고 새로 고침 줄도 사라짐
 await js(`goHome(); 1`);
