@@ -1,0 +1,81 @@
+From 5074557417b1427965a6702056a325fa946b5273 Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 13:11:18 +0900
+Subject: [PATCH] local-send: send an @mention whose first Return KakaoTalk's
+ mention list takes
+
+---
+ src/ax_send.rs | 31 +++++++++++++++++++++++++------
+ 1 file changed, 25 insertions(+), 6 deletions(-)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index e5fab2e..e6e595a 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -267,10 +267,12 @@ pub(crate) fn same_text(bubble: &str, text: &str) -> bool {
+ const FOLDED_BUBBLE_MIN_UTF16: usize = 400;
+ 
+ /// Whether a bubble shows `sent`: the whole text, or KakaoTalk's folded
+-/// preview of it.
++/// preview of it. Trailing whitespace is ignored: a completed @mention ends
++/// in a space KakaoTalk added (`@name ` for `@name`, measured 2026-12-01).
+ #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+ pub(crate) fn bubble_shows(bubble: &str, sent: &str) -> bool {
+     bubble == sent
++        || bubble.trim_end() == sent.trim_end()
+         || folded_prefix(bubble)
+             .is_some_and(|prefix| sent.len() > prefix.len() && sent.starts_with(prefix))
+ }
+@@ -2307,6 +2309,9 @@ mod match_tests {
+             &format!("{}🎵 다른 글", "가".repeat(498))
+         ));
+         assert!(!bubble_shows("음…", "음…ㅋㅋ"));
++        // A completed @mention gains a trailing space.
++        assert!(bubble_shows("@권철중 ", "@권철중"));
++        assert!(!bubble_shows("@권철중 안녕", "@권철중"));
+         assert!(!bubble_shows(
+             &folded,
+             &folded[..folded.len() - '…'.len_utf8()]
+@@ -7054,7 +7059,8 @@ end run
+         // (newlines normalized) is ours; while KakaoTalk is in the background it
+         // receives no keystrokes, so anything in the composer is ours too.
+         let clear_own_insertion = || {
+-            let normalize = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
++            let normalize =
++                |text: &str| text.replace("\r\n", "\n").replace('\r', "\n").trim_end().to_string();
+             let ours = attr_as_string(field, "AXValue").is_some_and(|value| {
+                 normalize(&value) == normalize(message)
+                     || (!value.is_empty() && attr_as_bool(app, "AXFrontmost") != Some(true))
+@@ -7121,12 +7127,25 @@ end run
+             let pid = find_kakaotalk_pid()?;
+             post_key_to_pid(pid, RETURN_KEYCODE, true)?;
+             post_key_to_pid(pid, RETURN_KEYCODE, false)?;
+-            // Return can also be ignored (the key reached no composer). Then the
+-            // exact message is still there: take it back instead of reporting a
+-            // send that never happened and leaving it behind as a "draft".
++            let still_ours = || {
++                attr_as_string(field, "AXValue")
++                    .is_some_and(|value| value.trim_end() == message.trim_end())
++            };
++            // In a group chat an @name opens KakaoTalk's mention list, which takes
++            // this Return (it completes the mention, adding a space) and sends
++            // nothing. One more Return sends. It cannot duplicate: a sent message
++            // would have cleared the composer.
+             if !composer_cleared_within(field, PRESS_COMMIT_WAIT)
+-                && attr_as_string(field, "AXValue").as_deref() == Some(message)
++                && still_ours()
++                && focus_target_composer(app, chat_display_name, field).is_ok()
+             {
++                post_key_to_pid(pid, RETURN_KEYCODE, true)?;
++                post_key_to_pid(pid, RETURN_KEYCODE, false)?;
++            }
++            // Return can also be ignored (the key reached no composer). Then the
++            // message is still there: take it back instead of reporting a send
++            // that never happened and leaving it behind as a "draft".
++            if !composer_cleared_within(field, PRESS_COMMIT_WAIT) && still_ours() {
+                 clear_own_insertion();
+                 return Err(coded(
+                     ErrorCode::SendButtonMissing,
+-- 
+2.54.0
+
