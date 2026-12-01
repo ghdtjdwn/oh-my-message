@@ -580,6 +580,7 @@ def kakao_tail(emit):
     lg = "c.d.gateway.KakaoEventConsumer"
     if not shutil.which(OKC):
         return log("WARN", "consumer-k-1", lg, "openkakao-cli not found, consumer disabled")
+    last_exit = None
     while True:
         p = subprocess.Popen([OKC, "--json", "notif-watch", "--interval", "1"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -594,7 +595,9 @@ def kakao_tail(emit):
             guarded("kakao notification", emit, {"chat_id": ev.get("chat_id"), "title": ev.get("chat_name", ""),
                                                  "text": ev.get("message") or ("[media]" if ev.get("attachment") else "")})
         p.wait()
-        log("WARN", "consumer-k-1", lg, f"stream closed (exit {p.returncode}), reconnecting in 10s")
+        if p.returncode != last_exit:  # 카톡이 꺼져 있으면 10초마다 같은 이유로 끝남: 이유가 바뀔 때만 기록(로그가 하루 1MB씩 늘지 않게)
+            log("WARN", "consumer-k-1", lg, f"stream closed (exit {p.returncode}), reconnecting every 10s")
+            last_exit = p.returncode
         time.sleep(10)
 
 
@@ -1559,7 +1562,27 @@ def serve(port=WEB_PORT):
             self.end_headers()
             self.wfile.write(b)
 
+        def answer(self, handle):
+            """요청 하나를 처리. 화면이 요청을 끊은 것(시간 초과·방 옮김)은 조용히 넘기고, 그 밖의 예외는 한 줄 기록한 뒤
+            화면이 오류 카드로 보여 줄 수 있게 답함(그냥 끊으면 화면에는 'Load failed'만 뜸)."""
+            try:
+                handle()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as e:  # noqa: BLE001
+                print(f"{datetime.now():%m-%d %H:%M:%S} {self.command} {self.path.split('?')[0]} failed: {type(e).__name__}: {e}", flush=True)
+                try:
+                    self.reply({"error": f"Something went wrong in oh-my-message. Try again.\n{type(e).__name__}: {e}"}, 500)
+                except OSError:
+                    pass
+
         def do_GET(self):
+            self.answer(self.get)
+
+        def do_POST(self):
+            self.answer(self.post)
+
+        def get(self):
             g = self.guard()
             if not g:
                 return
@@ -1619,7 +1642,7 @@ def serve(port=WEB_PORT):
             else:
                 self.reply({"error": "not found"}, 404)
 
-        def do_POST(self):
+        def post(self):
             g = self.guard()
             if not g:
                 return
