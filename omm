@@ -786,7 +786,7 @@ class Instagram:
         data, err = self.call("read", thread=thread, limit=n, seen=seen)
         if err:
             return None, err
-        return [{"t": hhmm(m["ts"]), "from": m["from"], "me": m["me"], "msg": m["msg"]} for m in data], None
+        return [{"t": hhmm(m["ts"]), "from": m["from"], "me": m["me"], "msg": m["msg"], "id": m.get("id")} for m in data], None
 
     def send(self, thread, text):
         _, err = self.call("send", thread=thread, text=text)
@@ -1500,8 +1500,9 @@ def serve(port=WEB_PORT):
                     # 방을 빠르게 옮겨 다니면 떠난 방 읽기(처음 여는 방은 4초)가 줄을 막고 닫은 창을 다시 엶: 차례가 왔을 때 떠난 방이면 읽지 않음.
                     # 방을 여는 요청은 그 뒤에 다른 방을 열었는지로(다른 창의 화면과 섞여도 자기 방은 읽게), 새로 고침은 방 이름으로 판단
                     left = (lambda: FOCUS["gen"] != gen) if gen else (lambda: FOCUS["room"] not in (False, room))
-                    if n <= 20 and prev and pick is None and not q.get("older"):
-                        # 새로 고침: 마지막 6개만 읽어 지난 기록 뒤에 이어 붙임(20개를 다 읽는 것보다 3배쯤 빠름)
+                    if prev and pick is None and not q.get("older") and (n <= 20 or len(prev) >= n):
+                        # 새로 고침, 그리고 전에 본 방을 다시 열 때(기억한 대화가 n개 넘음): 마지막 6개만 읽어 지난 기록 뒤에
+                        # 이어 붙임(20개를 다 읽는 것보다 3배쯤 빠름). 안 이어지면 kakao_recent가 n개를 읽음
                         msgs, err = kakao_recent(room, prev, n, skip=left)
                     else:
                         msgs, err = kakao_history(room, n, pick, older=bool(q.get("older")), skip=left)
@@ -1717,7 +1718,8 @@ def serve(port=WEB_PORT):
 
     def ig_message(thread, msg):
         publish_event({"type": "change", "p": "i", "room": thread,
-                       "add": [{"t": hhmm(msg.get("ts")), "from": msg.get("from"), "me": msg.get("me"), "msg": msg.get("msg")}]})
+                       "add": [{"t": hhmm(msg.get("ts")), "from": msg.get("from"), "me": msg.get("me"), "msg": msg.get("msg"),
+                                "id": msg.get("id")}]})
         threading.Timer(1.5, read_and_push, args=("i", thread)).start()
         # 받은 것은 방을 위로 올리고 알림(내가 다른 기기에서 보낸 것은 열린 방에만 반영됨)
         if not msg.get("me"):
