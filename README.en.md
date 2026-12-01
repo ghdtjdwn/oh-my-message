@@ -72,6 +72,7 @@ All three follow your Mac's light or dark mode. In Korean, each look uses its ap
 - **Send files.** Drop, paste or use **+** to attach photos, videos and files. A preview shows before sending.
 - **Use KakaoTalk itself.** Click KakaoTalk in the Dock. Its hidden windows come back where they were, and hide again when you return here.
 - **The window.** <kbd>⌘</kbd><kbd>\</kbd> collapses the sidebar, and you drag the top bar to move the window. The slider at the top right makes the window see-through.
+- **Refresh.** A chat updates by itself when new messages arrive, and while it reads, the design's "generating" indicator shows below the messages. To refresh by hand, click ↻ at the top right; it turns into a check when done.
 - **Text size.** <kbd>⌘</kbd><kbd>+</kbd> makes it bigger, <kbd>⌘</kbd><kbd>-</kbd> smaller, <kbd>⌘</kbd><kbd>0</kbd> back to default. It's remembered next time.
 
 ### 5. Settings
@@ -128,7 +129,7 @@ A full-screen window gets its own desktop, and KakaoTalk's windows aren't there.
 <details>
 <summary><b>A KakaoTalk window flashes for a moment</b></summary>
 
-The first time you open a chat, KakaoTalk shows its new window briefly before it is moved off-screen. Chats you've opened before don't flash.
+When you open a chat, KakaoTalk shows its new window briefly before it is moved off-screen. Only the chat you're viewing keeps a KakaoTalk window: switching chats, going home or to Instagram closes the others right away. So a chat you saw before flashes again and takes about 4 seconds to reopen.
 </details>
 
 <details>
@@ -158,7 +159,7 @@ Errors show as a card: the bold red line says what happened, the line below says
 <details>
 <summary><b>I can only see a few earlier messages</b></summary>
 
-A chat opens with its latest 30 messages; scroll to the top to load up to 50. KakaoTalk hands over only its latest 50 messages, so look at older ones in KakaoTalk.
+A chat opens with its latest 30 messages; scroll to the top to load 30 more at a time, up to 200 on Instagram and 50 on KakaoTalk. KakaoTalk hands over only its latest 50 messages, so look at older ones in KakaoTalk.
 </details>
 
 ## Feedback

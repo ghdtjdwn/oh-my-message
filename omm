@@ -968,6 +968,21 @@ def kakao_windows(action, *args):
         subprocess.run([str(AXWATCH), action, *args], capture_output=True, timeout=10)
 
 
+FOCUS = {"room": None, "lock": threading.Lock()}  # 화면에서 보고 있는 카톡 방(없으면 None)
+
+
+def kakao_close_others():
+    """보고 있는 카톡 방 창만 남기고 다른 채팅창을 닫음(방을 옮기거나 홈·인스타로 갈 때).
+    닫을 때 보는 방을 다시 확인해, 빠르게 옮겨 다녀도 마지막에 고른 방 창은 남김."""
+    if not AXWATCH.exists() or os.environ.get("OMM_DEMO"):  # 데모는 진짜 카톡 창을 건드리지 않음
+        return
+    with FOCUS["lock"], KakaoBusy(main=False):
+        keep = FOCUS["room"]
+        r = subprocess.run([str(AXWATCH), "close-others", *([keep] if keep else [])], capture_output=True, text=True, timeout=10)
+    for title in r.stdout.splitlines():
+        DUP_OPEN.pop(title, None)  # 같은 이름 방: 닫았으니 고른 방 기억도 지움
+
+
 def apply_hide_kakao(on):
     DATA.mkdir(parents=True, exist_ok=True)
     if on:
@@ -1350,7 +1365,7 @@ def serve(port=WEB_PORT):
                             "ig_installed": bool(shutil.which("instagram-cli")),
                             "error": kakao_hint(err, "Could not read the KakaoTalk chat list. Show the KakaoTalk main window once (Window → Chats), then press ⌘R.")})
             elif path == "/history":
-                n = max(5, min(50, int(q.get("n") or 30)))  # 실시간 새로고침은 적게 읽음
+                n = max(5, min(200 if q.get("p") == "i" else 50, int(q.get("n") or 30)))  # 실시간 새로고침은 적게 읽음. 카톡은 50개가 끝
                 pick = int(q["pick"]) if (q.get("pick") or "").isdigit() else None
                 hkey = (q.get("p"), q.get("room", ""), pick)
                 if q.get("cached"):  # 방을 열자마자 보여 줄 마지막 대화(없으면 null)
@@ -1387,6 +1402,11 @@ def serve(port=WEB_PORT):
                 if isinstance(body.get("hide_kakao"), bool):
                     apply_hide_kakao(body["hide_kakao"])
                 return self.reply(all_settings())
+            if g[0] == "/focus":  # 화면이 연 방(카톡이면 그 창만 남기고 나머지 카톡 채팅창을 닫음)
+                body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+                FOCUS["room"] = body.get("room") if body.get("p") == "k" and isinstance(body.get("room"), str) else None
+                threading.Thread(target=kakao_close_others, daemon=True).start()
+                return self.reply({"ok": True})
             if g[0] == "/setup":
                 return self.reply(setup_action(json.loads(self.rfile.read(min(n, 4096)) or b"{}")))
             if g[0] == "/open-settings":

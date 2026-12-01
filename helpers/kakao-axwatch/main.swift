@@ -10,6 +10,7 @@
 //   kakao-axwatch signed-in     로그인 창이 떠 있으면(로그아웃 상태) 종료 코드 1
 //   kakao-axwatch has <제목>    제목이 정확히 같은 카톡 창이 열려 있으면 종료 코드 0
 //   kakao-axwatch close <제목>  제목이 정확히 같은 카톡 창을 닫고, 닫힐 때까지(최대 1초) 기다림(같은 이름 방 고르기용)
+//   kakao-axwatch close-others [제목]  메인 창과 그 제목 창만 남기고 채팅창(대화 목록이 있는 창)을 모두 닫음. 닫은 창 제목을 한 줄씩 출력
 // 화면 밖 = 주 화면 오른쪽 아래 모서리에 1px만 남김(창 관리 앱 AeroSpace와 같은 방식). 창은 살아 있어 읽기·보내기는 그대로 됨.
 import ApplicationServices
 import Cocoa
@@ -129,6 +130,19 @@ case "close":
     }
     for _ in 0..<20 {
         if open().isEmpty { break }
+        usleep(50_000)
+    }
+    exit(0)
+case "close-others":
+    let keep = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : nil
+    // 로그인·설정 같은 창은 두고, 대화 목록(AXTable)이 있는 채팅창만
+    let extra = { windows().filter { str($0, "AXIdentifier") != "Main Window" && str($0, kAXTitleAttribute) != keep && !findTables($0).isEmpty } }
+    for w in extra() {
+        print(str(w, kAXTitleAttribute) ?? "")
+        if let b = element(w, kAXCloseButtonAttribute) { AXUIElementPerformAction(b, kAXPressAction as CFString) }
+    }
+    for _ in 0..<20 {
+        if extra().isEmpty { break }
         usleep(50_000)
     }
     exit(0)
