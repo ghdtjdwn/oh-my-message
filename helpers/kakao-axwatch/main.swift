@@ -12,8 +12,6 @@
 //   kakao-axwatch close <제목>  제목이 정확히 같은 카톡 창을 닫고, 닫힐 때까지(최대 1초) 기다림(같은 이름 방 고르기용)
 //   kakao-axwatch scroll-up <제목> <줄 수>  그 채팅창의 대화 목록을 맨 위로 올려 카톡이 이전 대화를 더 불러오게 함(줄 수가 될 때까지,
 //                            한 번에 50줄쯤). 끝나면 맨 아래로 되돌림(불러온 줄은 남음). 마지막 줄 수를 출력
-//   kakao-axwatch close <제목> --unless-focused  카톡이 맨 앞이고 그 창이 카톡의 포커스 창이면(사용자가 방금 알림을 눌러 연 방) 닫지 않고
-//                            "kept"를 출력
 //   kakao-axwatch close-search  메인 창의 채팅 검색칸에 검색어가 남아 있으면 검색을 닫음(검색 버튼을 다시 누름). 닫았으면 "closed" 출력.
 //                            검색어가 남아 있으면 방 목록이 걸러져 있어 openkakao가 방을 열지 못함(chat_list_filtered)
 //   kakao-axwatch close-others [제목]  메인 창과 그 제목 창만 남기고 채팅창(대화 목록이 있는 창)을 모두 닫음. 닫은 창 제목을 한 줄씩 출력
@@ -131,10 +129,6 @@ case "has":  // 제목이 정확히 같은 카톡 창이 열려 있으면 종료
 case "close":
     let title = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ""
     let open = { windows().filter { str($0, kAXTitleAttribute) == title } }
-    if CommandLine.arguments.count > 3, CommandLine.arguments[3] == "--unless-focused", kakaoActive(),
-       let focused = element(app, kAXFocusedWindowAttribute), str(focused, kAXTitleAttribute) == title {
-        print("kept"); exit(0)
-    }
     for w in open() {
         if let b = element(w, kAXCloseButtonAttribute) { AXUIElementPerformAction(b, kAXPressAction as CFString) }
     }
