@@ -1142,6 +1142,7 @@ async function deliver(r, text, files, st, discard = false, held = {errors: [], 
     sent.confirmed = true; forget(); settled(bubble);
     if (!bubble?.querySelector(".sent-ok")) return bubble?.remove();
     bubble.querySelectorAll(".atts > :not(.sent-ok), .text:not(.sent-ok)").forEach(e => e.remove());
+    bubble.querySelector(".atts:empty")?.remove();  // 첨부가 모두 빠졌으면 빈 칸도
     st.remove(); bubble.classList.add("hist");
   };
   st = setStatus(st, "error", errors, () => enqueue(again), sure ? "Retry" : "Send again", dismiss);

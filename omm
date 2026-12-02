@@ -399,16 +399,20 @@ def kakao_send_file(room, path, pick=None):
     ext = path.suffix.lower()
     if ext in refused:
         path = zipped(path)
-    for attempt in (1, 2):
-        photo = path.suffix.lower() in IMAGE_EXT and path.stat().st_size <= 50 * 1024 * 1024
-        _, err = kakao_run(room, pick, [OKC, "local-send-photo" if photo else "local-send-file", "-y",
-                                        "--open-if-needed", "--json", "--", room, str(path)], timeout=900)
-        if attempt == 1 and err and "greys out file types" in err and path.suffix.lower() != ".zip":
-            refused.add(ext)
-            REFUSED_EXT.write_text(json.dumps(sorted(refused)))
-            path = zipped(path)
-            continue
-        break
+    SELF_SENT[room] = time.time() + 1200  # 보내는 동안 늘어난 줄은 내 것(다른 방을 보고 있어도 안 읽음 표시를 붙이지 않음). 끝나면 지금 시각으로
+    try:
+        for attempt in (1, 2):
+            photo = path.suffix.lower() in IMAGE_EXT and path.stat().st_size <= 50 * 1024 * 1024
+            _, err = kakao_run(room, pick, [OKC, "local-send-photo" if photo else "local-send-file", "-y",
+                                            "--open-if-needed", "--json", "--", room, str(path)], timeout=900)
+            if attempt == 1 and err and "greys out file types" in err and path.suffix.lower() != ".zip":
+                refused.add(ext)
+                REFUSED_EXT.write_text(json.dumps(sorted(refused)))
+                path = zipped(path)
+                continue
+            break
+    finally:
+        SELF_SENT[room] = time.time()
     if not err:
         save_last("k", room)
     return send_hint(err)
