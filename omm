@@ -1921,6 +1921,10 @@ def serve(port=WEB_PORT):
     # 포트를 잡은 뒤에(살아 있는 다른 서버의 것을 지우지 않게) 지난 서버가 갑자기 끝나며 남긴 것을 정리
     BUSY_FLAG.unlink(missing_ok=True)  # '조작 중' 표시: 남으면 도우미가 카톡 창을 꺼내지 않음
     shutil.rmtree(UPLOADS, ignore_errors=True)  # 보내다 만 임시 파일
+    if not os.environ.get("OMM_DEMO"):
+        # 부모가 없어진(ppid 1) 알림·창 감시 도우미: 서버가 강제 종료되면 자식이 남아 며칠씩 돎(창 감시는 창 숨기기를 두 번씩 함)
+        for pattern in ("openkakao-cli --json notif-watch", f"{AXWATCH}$"):
+            subprocess.run(["pkill", "-P", "1", "-f", pattern], capture_output=True)
     history_mem = {}  # (p, room, pick) → 마지막으로 읽은 대화. 메모리에만 둠(대화 내용을 디스크에 쓰지 않음)
 
     def ig_prefetch(threads):
