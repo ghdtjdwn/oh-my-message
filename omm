@@ -399,7 +399,7 @@ def kakao_send_file(room, path, pick=None):
     ext = path.suffix.lower()
     if ext in refused:
         path = zipped(path)
-    SELF_SENT[room] = time.time() + 1200  # 보내는 동안 늘어난 줄은 내 것(다른 방을 보고 있어도 안 읽음 표시를 붙이지 않음). 끝나면 지금 시각으로
+    SELF_SENT[room] = time.time() + 2400  # 보내는 동안(최대 15분 × 2번) 늘어난 줄은 내 것: 다른 방을 보고 있어도 안 읽음 표시를 붙이지 않음. 끝나면 지금 시각으로
     try:
         for attempt in (1, 2):
             photo = path.suffix.lower() in IMAGE_EXT and path.stat().st_size <= 50 * 1024 * 1024
@@ -1202,13 +1202,16 @@ def kakao_close_others(only_opened=False):
         DUP_OPEN.pop(title, None)  # 같은 이름 방: 닫았으니 고른 방 기억도 지움
 
 
-def apply_hide_kakao(on):
+def apply_hide_kakao(on, starting=False):
+    """카톡 창 숨기기를 켜고 끔. starting: 서버가 시작할 때. 그때 사용자가 카톡을 쓰는 중이면 창을 숨기지 않음
+    (쓰던 창이 화면 밖으로 사라짐. 이 앱으로 돌아오면 도우미가 숨김)."""
     DATA.mkdir(parents=True, exist_ok=True)
     if on:
         PARK_FLAG.touch()
     else:
         PARK_FLAG.unlink(missing_ok=True)
-    kakao_windows("park" if on else "unpark")
+    if not (on and starting and front_app() == KAKAO_APP):
+        kakao_windows("park" if on else "unpark")
 
 
 def kakao_room(c):
@@ -1906,7 +1909,7 @@ def serve(port=WEB_PORT):
                              lambda k: kakao_top(k)[0], lambda ids: save_json(KAKAO_IDS, ids))
 
     signal.signal(signal.SIGTERM, stop_children)
-    apply_hide_kakao(bool(setting("hide_kakao", True)))
+    apply_hide_kakao(bool(setting("hide_kakao", True)), starting=True)
     # 앞 서버가 아직 포트를 놓지 않았을 수 있음: 5초까지 기다렸다가, 그래도 쓰이고 있으면 그 서버를 그대로 쓰게 둠
     for _ in range(10):
         try:
@@ -1923,7 +1926,7 @@ def serve(port=WEB_PORT):
     shutil.rmtree(UPLOADS, ignore_errors=True)  # 보내다 만 임시 파일
     if not os.environ.get("OMM_DEMO"):
         # 부모가 없어진(ppid 1) 알림·창 감시 도우미: 서버가 강제 종료되면 자식이 남아 며칠씩 돎(창 감시는 창 숨기기를 두 번씩 함)
-        for pattern in ("openkakao-cli --json notif-watch", f"{AXWATCH}$"):
+        for pattern in ("openkakao-cli --json notif-watch", re.escape(str(AXWATCH)) + "$"):
             subprocess.run(["pkill", "-P", "1", "-f", pattern], capture_output=True)
     history_mem = {}  # (p, room, pick) → 마지막으로 읽은 대화. 메모리에만 둠(대화 내용을 디스크에 쓰지 않음)
 
