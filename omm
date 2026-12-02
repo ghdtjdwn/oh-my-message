@@ -1271,12 +1271,19 @@ def kakao_rooms(wait=True):
     return number_duplicates([kakao_room(c) for c in data.get("chats") or []]), None
 
 
-def kakao_top(n=8, wait=True):
-    """방 목록 위쪽 n줄(최근 대화)만 읽음(1초 안팎). (ax-chats 줄 목록, err)"""
+IN_KAKAO = "user in KakaoTalk"  # kakao_top(quiet=True): 사용자가 카톡을 쓰는 중이라 읽지 않음
+
+
+def kakao_top(n=8, wait=True, quiet=False):
+    """방 목록 위쪽 n줄(최근 대화)만 읽음(1초 안팎). (ax-chats 줄 목록, err)
+    quiet: 차례가 왔을 때 사용자가 카톡을 쓰는 중이면 읽지 않고 ([], IN_KAKAO). 메인 창이 친구 탭이면 채팅 탭으로 바꿔 버리기 때문.
+    잠금을 잡은 뒤에 확인하므로, 이 앱의 조작(파일 전송 등) 때문에 카톡이 앞에 와 있던 것은 그 조작이 끝난 뒤의 상태로 판단함."""
     busy = KakaoBusy(wait, restore="opened")
     if not busy.__enter__():
         return [], "busy"
     try:
+        if quiet and busy.front == KAKAO_APP:
+            return [], IN_KAKAO
         data, err = run_json([OKC, "ax-chats", "--limit", str(n), "--json"], timeout=30)
     finally:
         busy.__exit__()
@@ -1914,14 +1921,15 @@ def serve(port=WEB_PORT):
                 return bool(top)
             return refresh_rooms(True)
 
-        def later(rows=12):
-            """방 목록 위쪽을 읽어 맞춤. 사용자가 카톡을 쓰는 중이면 하지 않고 False(메인 창이 친구 탭이면 채팅 탭으로 바꿔 버림)."""
+        def later(rows=12, retrying=False):
+            """방 목록 위쪽을 읽어 맞춤. 사용자가 카톡을 쓰는 중이면 하지 않고 False(메인 창이 친구 탭이면 채팅 탭으로 바꿔 버림).
+            retrying: 미뤘던 것을 다시 하는 중. 그때는 다른 조작에 밀린 것(busy)도 False로 해 5초 뒤 다시 함(넓게 맞추는 차례를 놓치지 않게)."""
             if user_in_kakao():
                 return False
-            top, _ = kakao_top(rows, wait=False)
+            top, err = kakao_top(rows, wait=False, quiet=True)
             if top:
                 set_rooms(merge_top(top, rooms_state["rooms"] or []))
-            return True
+            return err != IN_KAKAO and not (retrying and err == "busy")
 
         while not guarded("kakao rooms", first):
             rooms_ready.set()  # 실패해도 /rooms가 120초씩 기다리지 않게
@@ -1930,13 +1938,13 @@ def serve(port=WEB_PORT):
             time.sleep(120)
             if guarded("kakao rooms", later) is False:
                 # 미룬 동안 온 알림(방 번호를 모르는 것)은 반영되지 않았음: 사용자가 카톡을 떠나면 바로, 평소보다 넓게(30줄) 맞춤
-                while guarded("kakao rooms", later, 30) is False:
+                while guarded("kakao rooms", later, 30, True) is False:
                     time.sleep(5)
 
     kakao_ids = load_json(KAKAO_IDS, {})  # 알림의 방 번호 → 방 이름(이름이 하나뿐인 방만)
 
     notifier = KakaoNotifier(lambda: rooms_state["rooms"] or [], set_rooms, publish, kakao_ids,
-                             lambda k: [] if user_in_kakao() else kakao_top(k)[0],  # 사용자가 카톡을 쓰는 중엔 목록을 읽지 않음
+                             lambda k: kakao_top(k, quiet=True)[0],  # 차례가 왔을 때 사용자가 카톡을 쓰는 중이면 목록을 읽지 않음
                              lambda ids: save_json(KAKAO_IDS, ids))
 
     signal.signal(signal.SIGTERM, stop_children)
@@ -2066,20 +2074,21 @@ def demo():
     def history(room, n=15, pick=None, **_):  # main·older·skip은 진짜 카톡에만 뜻이 있음
         return chats.get(room, [])[-n:], None
 
-    def send(room, text, pick=None, discard=False):
+    def send(room, text, pick=None, discard=False, **_):
         chats.setdefault(room, []).append({"t": datetime.now().strftime("%H:%M"), "from": None, "me": True, "msg": text})
         return (None, None) if discard else None
 
-    def send_file(room, path, pick=None):
+    def send_file(room, path, pick=None, **_):
         chats.setdefault(room, []).append({"t": datetime.now().strftime("%H:%M"), "from": None, "me": True,
                                            "msg": "[사진]" if path.suffix.lower() in IMAGE_EXT else "", "file": None if path.suffix.lower() in IMAGE_EXT else path.name})
 
     status = {"agent": "oh-my-message Agent", "kakao_installed": True, "patched_openkakao": True, "ig_installed": True,
               "ig_media": False, "ffmpeg": True, "ig_user": "alex.codes", "kakao_running": True, "kakao_signed_in": True,
               "ax": True, "notif": True, "all_spaces": True}
+    # 가짜 함수는 모두 **_로 남는 인자를 받음: 진짜 쪽에 인자를 더해도 데모가 죽지 않게(더한 인자는 진짜 카톡에만 뜻이 있음)
     globals().update(kakao_history=history, kakao_send=send, kakao_send_file=send_file, IG=DemoInstagram(),
-                     kakao_top=lambda n=8, wait=True: ([], "demo"), kakao_tail=lambda emit: None, kakao_changes=lambda cb: None,
-                     perm_status=lambda group=None: status, apply_hide_kakao=lambda on, **_: None,
+                     kakao_top=lambda n=8, wait=True, **_: ([], "demo"), kakao_tail=lambda emit, **_: None, kakao_changes=lambda cb, **_: None,
+                     perm_status=lambda group=None, **_: status, apply_hide_kakao=lambda on, **_: None,
                      setup_action=lambda body: ({"need_code": True, "message": "Enter the code from your authenticator app (or an 8-digit backup code)."}
                                                 if body.get("action") == "ig_login" and not body.get("code") else {"ok": True, "user": "alex.codes"}))
     if not SETTINGS_FILE.exists():
@@ -2292,6 +2301,17 @@ def selftest():
         for r in ("A", "B", "C"):
             set_focus(r)
         assert not calls and FOCUS["opened"] == {"A", "B", "C"}  # 열어 두기: 옮길 때는 닫지 않음
+        ran_top = []
+        real_rj = globals()["run_json"]
+        globals()["run_json"] = lambda cmd, **k: (ran_top.append(cmd), ({"chats": [{"name": "a"}]}, None))[1]
+        try:
+            NoBusy.front = KAKAO_APP
+            assert kakao_top(5, quiet=True) == ([], IN_KAKAO) and not ran_top  # 사용자가 카톡을 쓰는 중: 목록을 읽지 않음
+            assert kakao_top(5)[0] == [{"name": "a"}] and len(ran_top) == 1  # quiet가 아니면 읽음(사용자 요청 등)
+            NoBusy.front = "dev.ohmymessage.app"
+            assert kakao_top(5, quiet=True)[0] == [{"name": "a"}] and len(ran_top) == 2
+        finally:
+            globals()["run_json"] = real_rj
         NoBusy.front = "dev.ohmymessage.app"  # '떠남' 신호가 왔지만 이 앱이 여전히 앞: 닫지 않음(방을 여는 동안 카톡이 잠깐 앞에 온 것)
         kakao_close_others(only_opened=True, retry=False)
         assert not calls and FOCUS["opened"] == {"A", "B", "C"}
