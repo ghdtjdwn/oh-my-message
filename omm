@@ -107,8 +107,9 @@ class KakaoBusy:
             self.token, self.start = str(time.time_ns()), time.time()
             BUSY_FLAG.write_text(self.token)
             self.front = self.known_front or front_app()
-            # 메인 창 확인은 30초에 한 번만(매번 하면 읽을 때마다 0.15초). 그사이 닫혔으면 kakao_run이 확인하고 다시 함
-            if self.main and PARK_FLAG.exists() and self.start - WINDOWS["main_shown"] > 30:
+            # 메인 창 확인은 30초에 한 번만(매번 하면 읽을 때마다 0.15초). 그사이 닫혔으면 kakao_run이 확인하고 다시 함.
+            # 사용자가 카톡을 쓰는 중이면 하지 않음: 일부러 닫은 메인 창을 다시 띄워 화면 밖에 두고, 치던 창의 포커스를 가져감
+            if self.main and PARK_FLAG.exists() and self.front != KAKAO_APP and self.start - WINDOWS["main_shown"] > 30:
                 show_main()
         except BaseException:  # with는 __enter__가 실패하면 __exit__를 부르지 않음: 잠금·표시를 여기서 풂
             BUSY_FLAG.unlink(missing_ok=True)
@@ -196,9 +197,11 @@ def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True,
                 data, err = run_json(cmd, timeout=timeout, stderr=stderr)
             if attempt == 2 or not err or MAYBE_SENT_RAW in err:
                 break
-            if "main chat-list window is minimized" in err and PARK_FLAG.exists():
-                kakao_windows("park")  # 숨긴 상태에선 최소화를 풀고 다시 화면 밖에 둠(보이지 않음)
-            elif any(s in err for s in MAIN_ERRS) and PARK_FLAG.exists() and WINDOWS["main_shown"] < busy.start:
+            if "main chat-list window is minimized" in err and PARK_FLAG.exists() and busy.front != KAKAO_APP:
+                # 숨긴 상태에선 최소화를 풀고 다시 화면 밖에 둠(보이지 않음). 사용자가 카톡을 쓰는 중이면 하지 않음:
+                # park는 카톡 창을 전부 화면 밖으로 옮기므로 치던 창까지 사라짐(그때는 '메인 창이 최소화됨' 안내가 뜸)
+                kakao_windows("park")
+            elif any(s in err for s in MAIN_ERRS) and PARK_FLAG.exists() and WINDOWS["main_shown"] < busy.start and busy.front != KAKAO_APP:
                 show_main()  # 메인 창 확인을 건너뛴 사이 사용자가 메인 창을 닫음: 다시 띄우고 한 번 더
             elif SEARCH_LEFT in err and busy.front != KAKAO_APP:
                 # 카톡 채팅 검색칸에 검색어가 남아 방 목록이 걸러져 있음(아무것도 열리지 않음). 사용자가 카톡을 쓰는 중이 아니면
@@ -2035,8 +2038,9 @@ def demo():
     def history(room, n=15, pick=None, **_):  # main·older·skip은 진짜 카톡에만 뜻이 있음
         return chats.get(room, [])[-n:], None
 
-    def send(room, text, pick=None):
+    def send(room, text, pick=None, discard=False):
         chats.setdefault(room, []).append({"t": datetime.now().strftime("%H:%M"), "from": None, "me": True, "msg": text})
+        return (None, None) if discard else None
 
     def send_file(room, path, pick=None):
         chats.setdefault(room, []).append({"t": datetime.now().strftime("%H:%M"), "from": None, "me": True,
@@ -2299,8 +2303,9 @@ def selftest():
     with socket.socket() as sk:
         sk.bind(("127.0.0.1", 0))
         free = sk.getsockname()[1]
+    demo_data = tempfile.mkdtemp(prefix="omm-selftest-")  # 데모가 스스로 만들면 실행할 때마다 임시 폴더가 남음
     dp = subprocess.Popen([sys.executable, os.path.realpath(__file__), "demo", str(free)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, env={k: v for k, v in os.environ.items() if k not in ("OMM_DEMO", "OMM_DATA")})
+                          text=True, env=dict(os.environ, OMM_DEMO="1", OMM_DATA=demo_data))
     try:
         ok_demo = False
         for _ in range(60):
@@ -2315,6 +2320,8 @@ def selftest():
         assert ok_demo, "demo server did not start: " + (dp.stdout.read()[-600:] if dp.poll() is not None else "no listener after 12 s")
     finally:
         dp.terminate()
+        dp.wait(5)
+        shutil.rmtree(demo_data, ignore_errors=True)
     # 화면 JS와 인스타 도우미 문법(node가 있을 때)
     page = PAGE_FILE.read_text()
     # <head>에는 정해진 태그만(속성 따옴표가 깨지면 찌꺼기가 생겨 화면 배치가 무너짐)
