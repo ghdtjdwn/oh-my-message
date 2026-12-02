@@ -34,6 +34,7 @@ aside.collapsed{width:0;border-right:0}
 .room:hover{background:var(--hover)}
 .room.on{background:var(--sel)}
 .room.unread span{font-weight:600}
+.room.failed span{color:var(--red)}  /* 이 방에 보내지 못한 메시지가 있음 */
 .room.unread::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent);flex-shrink:0}
 .empty-side{color:var(--muted);text-align:center;padding:36px 20px;font-size:14px}
 .empty-side svg{margin:18px auto 0;opacity:.35}
@@ -856,7 +857,7 @@ function drawRooms() {
     if (!list.length) continue;
     out.push(el("div", "label", T.labels[p] || LABEL[p]));
     for (const r of list) {
-      const d = el("div", "room" + (cur && key(cur) === key(r) ? " on" : "") + (r.unread ? " unread" : ""));
+      const d = el("div", "room" + (cur && key(cur) === key(r) ? " on" : "") + (r.unread ? " unread" : "") + (r.failed ? " failed" : ""));
       d.append(el("span", "", r.title)); d.title = r.title;
       d.onclick = () => openRoom(r);
       out.push(d);
@@ -895,8 +896,10 @@ function renderHistory(msgs, r, keep = false) {  // keep: 스크롤 위치 그�
   lastFrom = null;
   msgs.forEach(m => { const b = historyItem(m, r); b.classList.add("hist"); b.style.animation = "none"; c.insertBefore(b, after); });
   shown = msgs.map(sig);
-  // '보내졌을 수 있음' 경고가 붙은 내 글이 다시 읽은 기록에 있으면(=보내졌음) 경고 말풍선을 치움(기록 쪽이 보여 줌)
-  for (const p of pending) if (p.confirm && p.text && p.room === key(r) && msgs.some(m => m.me && m.msg === p.text)) { p.text = ""; p.confirm(true); }
+  // '보내졌을 수 있음' 경고가 붙은 내 글이 다시 읽은 기록에 새로 보이면(=보내졌음) 경고 말풍선을 치움(기록 쪽이 보여 줌).
+  // 경고를 띄울 때 보이던 같은 글의 수(base)보다 늘었을 때만: 전에 보낸 같은 글("ㅇㅋ")과 헷갈리지 않게
+  pending = pending.filter(p => !p.done || Date.now() - p.done < 120000);
+  for (const p of pending) if (p.confirm && p.text && p.room === key(r) && mineCount(shown, p.text) > p.base) { p.text = ""; p.confirm(true); }
   seenIds = new Set(msgs.map(m => m.id).filter(Boolean));
   if (!keep) toBottom();
 }
@@ -1004,12 +1007,13 @@ function startPolling(r) { stopPolling(); pollTimer = setInterval(() => refresh(
 function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
 
 async function openRoom(r) {
-  cur = r; r.unread = 0; lastFrom = null; shown = []; seenIds = new Set();
+  cur = r; r.unread = 0; r.failed = false; lastFrom = null; shown = []; seenIds = new Set();
   $("main").className = ""; $("title").textContent = r.title; $("folder").textContent = r.title;
   $("t").placeholder = T.phChat;
   drawRooms(); toggle();
   const c = el("div", "col");
   $("log").replaceChildren(c, reloadRow());
+  (unsent.get(key(r)) || []).forEach(b => c.append(b));  // 이 방에서 보내는 중이거나 실패한 내 말풍선
   let cached = cache.get(key(r));
   const job = busyStart();
   $("t").focus();
@@ -1036,16 +1040,26 @@ async function openRoom(r) {
   if (d.messages.map(sig).join("\n") !== shown.join("\n")) renderHistory(d.messages, r);  // 같으면 다시 그리지 않음
 }
 
+// 아직 지난 대화가 되지 않은 내 말풍선(보내는 중·실패): 방을 옮기면 대화 영역을 새로 만들므로, 방별로 들고 있다가
+// 그 방을 다시 열 때 붙임. 그러지 않으면 다른 방에 가 있는 사이 실패한 전송이 아무 표시 없이 사라짐
+const unsent = new Map();
 function mine(text, files) {
   const c = col();
   if (!c) return null;
   lastFrom = null;
   const m = el("div", "msg me");
-  if (files.length) { const a = el("div", "atts"); files.forEach(f => a.append(preview(f))); m.append(a); }
+  m.fileNodes = new Map();  // 파일 → 미리보기(보내진 것에 표시할 때 순서가 아니라 파일로 찾음)
+  if (files.length) { const a = el("div", "atts"); files.forEach(f => { const n = preview(f); m.fileNodes.set(f, n); a.append(n); }); m.append(a); }
   if (text) m.append(el("div", "text", text));
   const st = el("div", "status"); m.append(st);
   c.append(m); toBottom();
+  m.room = key(cur); unsent.set(m.room, (unsent.get(m.room) || []).concat(m));
   return st;
+}
+function settled(bubble) {  // 지난 대화가 됐거나 치움: 더 들고 있지 않음
+  if (!bubble) return;
+  const rest = (unsent.get(bubble.room) || []).filter(b => b !== bubble);
+  if (rest.length) unsent.set(bubble.room, rest); else unsent.delete(bubble.room);
 }
 
 // 누르면 그 상태 칸의 버튼을 모두 치움: 앞선 전송이 줄 서 있어 화면이 안 바뀔 때 또 눌러 같은 메시지가 두 번 가지 않게
@@ -1065,58 +1079,72 @@ function setStatus(st, state, msg, retry, label = "Retry") {
   }
   return st;
 }
+// 보낸 순서대로 하나씩. 하나가 예외로 끝나도 줄이 막히지 않게 함(막히면 그 뒤 전송·다시 시도가 조용히 안 나감)
+const enqueue = fn => { queue = queue.then(fn).catch(e => console.error(e)); };
+const mineCount = (sigs, text) => sigs.filter(x => x === "1||" + text + "|").length;  // 내가 보낸 같은 글이 몇 개 보이는지
 
-async function deliver(r, text, files, st, discard = false) {
+// 한 말풍선의 보내기. held: 지난 시도에서 '보내졌을 수 있음'으로 남은 것(이번에는 다시 보내지 않고 경고만 그대로 둠)
+async function deliver(r, text, files, st, discard = false, held = {errors: [], files: [], text: ""}) {
+  const bubble = st.parentNode;
   st = setStatus(st, "sending");
-  const failedFiles = [], maybeFiles = [], errors = [], sent = {room: key(r), text: "", files: [], photos: 0};  // maybe: 보내졌을 수 있음
+  const failedFiles = [], maybeFiles = held.files.slice(), errors = held.errors.slice(), sent = {room: key(r), text: "", files: [], photos: 0};
   // 인스타는 실시간 이벤트가 보내기 응답보다 먼저 와서, 보내기 전에 '보낸 것'으로 올려 두어야 한 번만 보임
   // (카톡은 서버가 보내기가 끝난 뒤에 읽으므로 응답 뒤에 올려도 됨. 파일 이름이 'a (2).png'로 바뀔 수 있어 그때 올림)
   const early = () => { if (!pending.includes(sent)) pending.push(sent); };
   for (const f of files) {
     const igMedia = r.p === "i";  // 인스타는 사진·동영상만 보냄
     if (igMedia) { sent.photos++; early(); }
+    const had = sent.photos;
     const d = await upload(r, f);
-    if (d.error) {
+    // 인스타: 응답은 실패인데 그사이 실시간으로 이미 도착했으면(claimPending이 가져가 수가 줄었음) 보내진 것
+    const arrived = igMedia && sent.photos < had;
+    if (d.error && !arrived) {
       if (igMedia) sent.photos = Math.max(0, sent.photos - 1);
-      (d.maybe_sent ? maybeFiles : failedFiles).push(f); errors.push({label: f.name || "file", msg: d.error}); continue;
+      (d.maybe_sent ? maybeFiles : failedFiles).push(f);
+      errors.push({label: f.name || "file", msg: d.error, unsure: !!d.maybe_sent}); continue;
     }
-    if (igMedia) continue;
+    bubble?.fileNodes?.get(f)?.classList.add("sent-ok");  // 일부만 실패해도 보내진 것은 표시해 둠(통째로 다시 그릴 때 말풍선에서 뺌)
+    if (igMedia || d.error) continue;
     if (IMG.test(f.name || "image.png") && !/\.hei[cf]$/i.test(f.name || "")) sent.photos++; else sent.files.push(d.name || f.name);
   }
-  let textFailed = false, draft = false, maybe = false;
+  let sureText = false, unsureText = held.text, draft = false;  // 글: 확실히 안 감 / 보내졌을 수 있음
   if (text) {
     sent.text = text; early();
     const d = await api("/send", {p: r.p, room: r.room, pick: r.pick, text, discard_draft: discard});
-    if (d.error) { textFailed = true; draft = d.draft; maybe = d.maybe_sent; errors.push({label: "Couldn't send", msg: d.error}); sent.text = ""; }
+    const arrived = r.p === "i" && sent.text === "";  // 인스타: 이미 도착해 claimPending이 가져감
+    if (d.error && !arrived) {
+      draft = d.draft; sent.text = "";
+      if (d.maybe_sent) unsureText = text; else sureText = true;
+      errors.push({label: "Couldn't send", msg: d.error, unsure: !!d.maybe_sent});
+    } else bubble?.querySelector(".text")?.classList.add("sent-ok");
     if (d.discarded) keepDraft(d.discarded);
   }
   if (sent.text || sent.files.length || sent.photos) early();
   else if (pending.includes(sent)) pending.splice(pending.indexOf(sent), 1);
   sent.done = Date.now();
   if (!errors.length) {
-    st.parentNode?.classList.add("hist");  // 이제 지난 대화: 통째로 다시 그릴 때 기록에 든 같은 메시지와 겹쳐 두 번 보이지 않게
-    st.remove();
+    bubble?.classList.add("hist");  // 이제 지난 대화: 통째로 다시 그릴 때 기록에 든 같은 메시지와 겹쳐 두 번 보이지 않게
+    settled(bubble); st.remove();
     const t = Date.now(); setTimeout(() => { if (cur === r && pushedAt < t) refresh(r); }, 1500);
     return;
   }
-  // 일부만 실패: 보내진 첨부·글에 표시해 두었다가, 대화를 통째로 다시 그릴 때 이 말풍선에서 뺌(기록에 든 것과 두 번 보이지 않게)
-  const bubble = st.parentNode, left = bubble ? [...bubble.querySelectorAll(".atts > :not(.sent-ok)")] : [];
-  files.forEach((f, i) => { if (!failedFiles.includes(f) && !maybeFiles.includes(f)) left[i]?.classList.add("sent-ok"); });
-  if (text && !textFailed) bubble?.querySelector(".text")?.classList.add("sent-ok");
-  // 다시 시도는 확실히 안 간 것만. '보내졌을 수 있는' 것은 거기에 넣지 않음(카톡에서 간 걸 확인하고 나머지만 다시 보내려다 두 번 가지 않게).
-  // 보내졌을 수 있는 것만 남았으면 버튼 이름을 '다시 보내기'로(확인하고 누르라는 안내가 카드에 있음)
-  const sureText = textFailed && !maybe, sure = failedFiles.length || sureText, unsure = maybeFiles.length || (textFailed && maybe);
-  const again = sure ? () => deliver(r, sureText ? text : "", failedFiles, st)
-    : unsure ? () => deliver(r, textFailed ? text : "", maybeFiles, st) : null;
-  st = setStatus(st, "error", errors, again && (() => { queue = queue.then(again); }), sure ? "Retry" : "Send again");
+  if (cur !== r) { r.failed = true; drawRooms(); }  // 다른 방을 보는 중에 실패: 사이드바에 표시(그 방을 열면 말풍선과 오류가 보임)
+  // 다시 시도는 확실히 안 간 것만. '보내졌을 수 있는' 것은 거기에 넣지 않고 경고만 유지(카톡에서 간 걸 확인하고 나머지만 다시 보내려다
+  // 두 번 가지 않게). 보내졌을 수 있는 것만 남았으면 버튼 이름을 '다시 보내기'로(확인하고 누르라는 안내가 카드에 있음)
+  const sure = failedFiles.length || sureText, unsure = maybeFiles.length || unsureText;
+  const keep = {errors: errors.filter(e => e.unsure), files: maybeFiles, text: unsureText};
+  const again = sure ? () => deliver(r, sureText ? text : "", failedFiles, st, false, keep)
+    : () => sent.confirmed ? null : deliver(r, unsureText, maybeFiles, st);  // 그사이 보내진 게 확인됐으면 다시 보내지 않음
+  st = setStatus(st, "error", errors, () => enqueue(again), sure ? "Retry" : "Send again");
   if (unsure) setTimeout(() => { if (cur === r) refresh(r); }, 1000);  // 대화를 바로 다시 읽어 실제로 갔는지 보이게
-  if (textFailed && maybe && !failedFiles.length && !maybeFiles.length) {
-    // 다시 읽은 대화에 그 글이 있으면(=보내졌음) 경고를 지우고 보낸 메시지로 둠
-    sent.text = text; early();
-    sent.confirm = drop => { if (drop) bubble?.remove(); else { st.remove(); bubble?.classList.add("hist"); } };
+  if (unsureText && !sure && !maybeFiles.length) {
+    // 다시 읽은 대화에 그 글이 새로 보이면(=보내졌음) 경고를 지우고 보낸 메시지로 둠. base: 지금 보이는 같은 글의 수
+    sent.text = unsureText; early();
+    sent.base = cur === r ? mineCount(shown, unsureText) : Infinity;
+    sent.confirm = drop => { sent.confirmed = true; settled(bubble); if (drop) bubble?.remove(); else { st.remove(); bubble?.classList.add("hist"); } };
   }
   if (draft && !failedFiles.length) {  // 카톡 입력창에 남은 글: 지우고 보내기(지운 글은 이쪽 입력창으로 옮김)
-    st.append(" ", once(st, el("button", "", "Move it here and send"), () => { queue = queue.then(() => deliver(r, text, [], st, true)); }));
+    st.append(" ", once(st, el("button", "", "Move it here and send"), () => enqueue(() => deliver(r, text, [], st, true, keep))));
   }
 }
 
@@ -1133,7 +1161,7 @@ function send() {
   const r = cur;
   $("t").value = ""; staged = []; drawStaged(); grow(); toggle();
   const st = mine(text, files);
-  queue = queue.then(() => deliver(r, text, files, st));  // 보낸 순서대로 하나씩
+  enqueue(() => deliver(r, text, files, st));
 }
 
 function stage(list) {

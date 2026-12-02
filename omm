@@ -513,6 +513,8 @@ def ig_send_file(thread, path, title=None):
     data, err = run_json([node, str(IGMEDIA), str(dist), user, thread, *args], timeout=900)
     if not err:
         save_last("i", thread, title)
+    elif "timed out after" in err or "send failed" in err:  # 올린 뒤 보내는 단계에서 답을 못 받음: 보내졌을 수 있음
+        return IG_MAYBE_SENT
     return err
 
 
@@ -1650,7 +1652,9 @@ def serve(port=WEB_PORT):
             except Exception as e:  # noqa: BLE001
                 print(f"{datetime.now():%m-%d %H:%M:%S} {self.command} {self.path.split('?')[0]} failed: {type(e).__name__}: {e}", flush=True)
                 try:
-                    self.reply({"error": f"Something went wrong in oh-my-message. Try again.\n{type(e).__name__}: {e}"}, 500)
+                    # 보내기 요청이었으면 이미 보내진 뒤의 예외일 수 있음: 화면이 그냥 '다시 시도'로 다루지 않게 알림
+                    sending = self.path.split("?")[0] in ("/send", "/upload")
+                    self.reply({"error": f"Something went wrong in oh-my-message. Try again.\n{type(e).__name__}: {e}", "maybe_sent": sending}, 500)
                 except OSError:
                     pass
 
