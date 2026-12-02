@@ -284,7 +284,9 @@ CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs), .defa
 watchChatTables()
 Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in watchChatTables() }  // 카톡이 목록을 새로 만든 경우
 if FileManager.default.fileExists(atPath: parkFlag) && !kakaoActive() { windows().forEach(park) }
-userInKakao = kakaoActive()  // 도우미가 다시 뜬 순간 사용자가 카톡을 쓰고 있을 수 있음
+// 도우미가 다시 뜬 순간 사용자가 카톡을 쓰고 있을 수 있음(서버가 다시 뜨는 5초 사이에 카톡으로 갔거나, 쓰는 중에 서버가 시작됨):
+// 숨겨진 창이 있으면 꺼냄. 카톡이 이미 앞에 있으면 Dock을 눌러도 앱 전환 알림이 오지 않아, 여기서 안 꺼내면 창이 안 보이는 채로 남음
+if kakaoActive() { unparkWhenFree() }
 // 사용자가 카톡으로 가면 창을 꺼내고, 다른 앱으로 가면 다시 숨김.
 // 이 앱이 카톡을 잠깐 앞으로 띄우는 경우(방 열기 중)와 구분하려고 0.5초 넘게 카톡이 앞에 있을 때만 꺼냄.
 NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
