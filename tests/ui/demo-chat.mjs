@@ -91,6 +91,15 @@ await js(`document.querySelector('.col .status.err > button').click(); 1`); awai
 check("Retry re-sends only the file that failed for sure", await js(`window.__ups`) === 2 && await js(`window.__sends.length`) === 1, `uploads ${await js(`window.__ups`)}, text sends ${await js(`window.__sends.length`)}`);
 await js(`window.upload = upMix; window.api = apiSend; document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => { settled(e); e.remove(); }); pending.length = 0; 1`);
 
+// 닫기: 경고만 남은 말풍선을 다시 보내지 않고 치울 수 있음
+await js(`window.__reply = () => ({error: "The message may have been sent, but it didn't show up in time. Check the chat in KakaoTalk before sending it again, so it isn't sent twice.", maybe_sent: true}); window.__sends = [];
+  window.api = async (u, b) => { if (u !== "/send") return apiSend(u, b); window.__sends.push(b.text); return window.__reply(b); }; 1`);
+await typeAndSend("dismiss me");
+check("an uncertain send offers Dismiss next to Send again", await waitFor(`[...document.querySelectorAll('.col .status.err > button')].map(b => b.textContent).join("|") === "Send again|Dismiss"`), String(await js(`[...document.querySelectorAll('.col .status.err > button')].map(b => b.textContent).join("|")`)));
+await js(`[...document.querySelectorAll('.col .status.err > button')].find(b => b.textContent === "Dismiss").click(); 1`); await sleep(1300);
+check("Dismiss removes the bubble without sending again", await js(`!document.querySelector('.col > .msg.me:not(.hist)') && window.__sends.length === 1 && !(unsent.get(key(cur)) || []).length && !pending.some(p => p.confirm)`), `sends ${await js(`window.__sends.length`)}`);
+await js(`window.api = apiSend; pending.length = 0; 1`);
+
 // 보내고 바로 다른 방으로 감 → 그 전송이 실패: 사이드바에 표시되고, 그 방으로 돌아오면 말풍선과 오류·다시 시도가 그대로 있음
 await js(`window.__reply = () => ({error: "nope"}); const apiLeave = api;
   window.api = async (u, b) => { if (u !== "/send") return apiLeave(u, b); await new Promise(f => setTimeout(f, 600)); return window.__reply(b); }; 1`);
