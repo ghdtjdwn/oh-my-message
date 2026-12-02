@@ -12,6 +12,8 @@
 //   kakao-axwatch close <제목>  제목이 정확히 같은 카톡 창을 닫고, 닫힐 때까지(최대 1초) 기다림(같은 이름 방 고르기용)
 //   kakao-axwatch scroll-up <제목> <줄 수>  그 채팅창의 대화 목록을 맨 위로 올려 카톡이 이전 대화를 더 불러오게 함(줄 수가 될 때까지,
 //                            한 번에 50줄쯤). 끝나면 맨 아래로 되돌림(불러온 줄은 남음). 마지막 줄 수를 출력
+//   kakao-axwatch close-search  메인 창의 채팅 검색칸에 검색어가 남아 있으면 검색을 닫음(검색 버튼을 다시 누름). 닫았으면 "closed" 출력.
+//                            검색어가 남아 있으면 방 목록이 걸러져 있어 openkakao가 방을 열지 못함(chat_list_filtered)
 //   kakao-axwatch close-others [제목]  메인 창과 그 제목 창만 남기고 채팅창(대화 목록이 있는 창)을 모두 닫음. 닫은 창 제목을 한 줄씩 출력
 // 화면 밖 = 주 화면 오른쪽 아래 모서리에 1px만 남김(창 관리 앱 AeroSpace와 같은 방식). 창은 살아 있어 읽기·보내기는 그대로 됨.
 import ApplicationServices
@@ -156,6 +158,27 @@ case "scroll-up":
     AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, 1.0 as CFNumber)
     print(rows())
     exit(0)
+case "close-search":
+    // 방 목록(AXTable) 안으로는 들어가지 않음(줄이 수백 개)
+    func findAll(_ e: AXUIElement, _ role: String, _ depth: Int = 0) -> [AXUIElement] {
+        let r = str(e, kAXRoleAttribute)
+        if r == role { return [e] }
+        if r == "AXTable" || depth >= 8 { return [] }
+        return ((raw(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []).flatMap { findAll($0, role, depth + 1) }
+    }
+    guard let main = windows().first(where: { str($0, "AXIdentifier") == "Main Window" }) else { exit(1) }
+    let hasTerm = {
+        findAll(main, "AXTextField").contains { !(str($0, kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+    guard hasTerm() else { exit(0) }
+    guard let button = findAll(main, "AXButton").first(where: { ["검색", "Search"].contains(str($0, kAXDescriptionAttribute) ?? "") })
+    else { exit(1) }
+    AXUIElementPerformAction(button, kAXPressAction as CFString)
+    for _ in 0..<20 {
+        if !hasTerm() { print("closed"); exit(0) }
+        usleep(50_000)
+    }
+    exit(1)
 case "close-others":
     let keep = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : nil
     // 로그인·설정 같은 창은 두고, 대화 목록(AXTable)이 있는 채팅창만

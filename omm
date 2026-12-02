@@ -74,6 +74,7 @@ def front_app():
 BUSY_FLAG = DATA / "ax-busy"
 KAKAO_APP = "com.kakao.KakaoTalkMac"
 LOCKED_APP = "com.apple.loginwindow"  # 화면이 잠겼을 때 맨 앞 앱
+SEARCH_LEFT = "filtered by the search term"  # 방 목록이 카톡 검색으로 걸러져 있어 방을 못 찾음(보낸 것 없음)
 MAIN_ERRS = ("context menu", "main chat-list window", "expected menu")  # 방을 열지 못함(보낸 것 없음): 메인 창 문제
 WINDOWS = {"main_shown": 0.0, "opened": 0.0}  # 메인 창을 마지막으로 확인한 때, 카톡 창이 마지막으로 새로 열린 때(kakao-axwatch가 알림)
 
@@ -193,6 +194,12 @@ def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True,
                 kakao_windows("park")  # 숨긴 상태에선 최소화를 풀고 다시 화면 밖에 둠(보이지 않음)
             elif any(s in err for s in MAIN_ERRS) and PARK_FLAG.exists() and WINDOWS["main_shown"] < busy.start:
                 show_main()  # 메인 창 확인을 건너뛴 사이 사용자가 메인 창을 닫음: 다시 띄우고 한 번 더
+            elif SEARCH_LEFT in err and busy.front != KAKAO_APP:
+                # 카톡 채팅 검색칸에 검색어가 남아 방 목록이 걸러져 있음(아무것도 열리지 않음). 사용자가 카톡을 쓰는 중이 아니면
+                # 남은 검색을 닫고 한 번 더(사용자가 지금 검색하는 중이면 건드리지 않음)
+                r = kakao_windows("close-search")
+                if r is None or r.returncode != 0:
+                    break
             elif pick and same_name_refused(err):
                 DUP_OPEN.pop(room, None)
             else:
@@ -326,6 +333,8 @@ def kakao_hint(err, fallback=KAKAO_FAIL):
     if ("context menu" in err or "main chat-list window" in err or "expected menu" in err):
         return ("Could not open this chat: KakaoTalk can only open new chats while its main window is on the current desktop. "
                 "Turn on \"KakaoTalk on all desktops\" in Settings, or open this chat once in KakaoTalk and keep it open.")
+    if SEARCH_LEFT in err:
+        return "KakaoTalk's chat search is open, so chats can't be opened. Clear the search box in KakaoTalk, then press Retry."
     if "is not running" in err:
         return "KakaoTalk is closed. Open KakaoTalk and make sure you're signed in, then press Retry."
     if "no additional exact-text bubble appeared" in err or "outcome is uncertain" in err:
@@ -549,10 +558,14 @@ def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None, fron
             run_json([OKC, "ax-read", "-n", "1", "--open-if-needed", "--json", "--", room])
             kakao_windows("scroll-up", room, str(n + 40))
     t0 = time.time()
-    data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main,
-                          restore="opened", pre=pre if older else None, skip=skip, front=front)
-    if older or WINDOWS["opened"] >= t0:
-        SELF_CHANGE[room] = time.time()
+    if older:
+        SELF_CHANGE[room] = t0 + 120  # 올리는 동안(줄을 서는 시간 포함) 오는 '줄 수 바뀜' 신호도 무시. 끝나면 아래에서 지금으로 고침
+    try:
+        data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main,
+                              restore="opened", pre=pre if older else None, skip=skip, front=front)
+    finally:
+        if older or WINDOWS["opened"] >= t0:
+            SELF_CHANGE[room] = time.time()
     if err == STALE:
         return None, STALE
     if empty_chat(room, err):
@@ -2052,6 +2065,7 @@ def selftest():
     assert kakao_hint("chat 'x' not found") == KAKAO_FAIL + "\nchat 'x' not found"
     assert kakao_hint("KakaoTalk is not running (`com.kakao.KakaoTalkMac` not found) / Launch it").startswith("KakaoTalk is closed.")
     assert kakao_hint(None) is None
+    assert kakao_hint("chat 'x' is not in KakaoTalk's chat list, which is filtered by the search term 'abc'").startswith("KakaoTalk's chat search is open")
     assert kakao_hint("could not find KakaoTalk's main chat-list window (closed, or on another Space where no Accessibility client has seen it yet)").startswith("Could not open this chat")
     assert kakao_hint("the 'x' chat window is on another desktop, where KakaoTalk's file panel takes no choice").startswith("Photos and files")
     assert kakao_hint("exact chat window 'x' did not open in time (it may have opened on another Space)").startswith("KakaoTalk didn't open this chat in time")
