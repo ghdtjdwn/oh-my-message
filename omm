@@ -73,6 +73,7 @@ def front_app():
 
 BUSY_FLAG = DATA / "ax-busy"
 KAKAO_APP = "com.kakao.KakaoTalkMac"
+APP_PREFIX = "dev.ohmymessage."  # 이 앱(화면·에이전트)의 번들 id 앞부분
 LOCKED_APP = "com.apple.loginwindow"  # 화면이 잠겼을 때 맨 앞 앱
 MAYBE_SENT_RAW = "The send may have happened"  # openkakao가 '보냈는지 확실하지 않음'(DeliveryUncertain)에 항상 붙이는 안내
 MAYBE_SENT = ("The message may have been sent, but it didn't show up in time. "
@@ -1191,8 +1192,11 @@ def kakao_close_others(only_opened=False):
     only_opened: 이 앱이 열어 둔 방(FOCUS["opened"])만 닫음. 앱을 떠날 때 씀: 사용자가 카톡에서 방금 연 창(알림을 눌러 연 방 등)은 닫지 않음."""
     if not AXWATCH.exists() or os.environ.get("OMM_DEMO"):  # 데모는 진짜 카톡 창을 건드리지 않음
         return
-    with FOCUS["lock"], KakaoBusy(main=False, restore="opened"):
+    busy = KakaoBusy(main=False, restore="opened")
+    with FOCUS["lock"], busy:
         keep = FOCUS["room"]
+        if only_opened and (busy.front or "").startswith(APP_PREFIX):
+            return  # '떠남' 신호 뒤에도 이 앱이 앞에 있음: 방을 여는 동안 카톡이 잠깐 앞에 와서 생긴 신호(떠난 게 아님)
         if only_opened:
             closed = sorted(FOCUS["opened"] - {keep})
             for title in closed:
@@ -1712,7 +1716,11 @@ def serve(port=WEB_PORT):
                     # 새로 고침: 화면이 잠겨 있으면 카톡 창을 열 수 없어 실패하므로 건너뜀(돌아오면 화면이 바로 다시 읽음).
                     # 보조 확인(15초마다)은 사용자가 카톡을 직접 쓰는 중에도 건너뜀(창이 다시 열리거나 숨겨지지 않게)
                     front = front_app()
-                    if front == LOCKED_APP or (q.get("poll") and front == KAKAO_APP):
+                    # 같은 이름 방: 사용자가 카톡에서 그 이름의 다른 방을 열면 고른 방 기억이 지워지는데(DUP_OPEN), 그 상태로 읽으면
+                    # 같은 이름 창을 모두 닫고 이쪽 방을 다시 엶 → 사용자가 방금 연 창이 사라지고 다른 방이 그 자리에 뜸(엉뚱한 방에 치게 됨).
+                    # 사용자가 카톡에 있는 동안엔 건너뛰고, 이 앱으로 돌아오면 화면이 다시 읽음
+                    repick = bool(pick) and DUP_OPEN.get(room) != pick
+                    if front == LOCKED_APP or (front == KAKAO_APP and (q.get("poll") or repick)):
                         return self.reply({"skipped": True})
                 if q.get("p") == "k":
                     prev = history_mem.get(hkey)
@@ -1895,6 +1903,8 @@ def serve(port=WEB_PORT):
             return refresh_rooms(True)
 
         def later():
+            if front_app() == KAKAO_APP:
+                return  # 사용자가 카톡을 쓰는 중: 메인 창 탭을 건드리지 않음(이 앱으로 돌아온 뒤 다음 차례에 맞춤)
             top, _ = kakao_top(12, wait=False)
             if top:
                 set_rooms(merge_top(top, rooms_state["rooms"] or []))
@@ -1909,7 +1919,8 @@ def serve(port=WEB_PORT):
     kakao_ids = load_json(KAKAO_IDS, {})  # 알림의 방 번호 → 방 이름(이름이 하나뿐인 방만)
 
     notifier = KakaoNotifier(lambda: rooms_state["rooms"] or [], set_rooms, publish, kakao_ids,
-                             lambda k: kakao_top(k)[0], lambda ids: save_json(KAKAO_IDS, ids))
+                             lambda k: [] if front_app() == KAKAO_APP else kakao_top(k)[0],  # 사용자가 카톡을 쓰는 중엔 목록을 읽지 않음
+                             lambda ids: save_json(KAKAO_IDS, ids))
 
     signal.signal(signal.SIGTERM, stop_children)
     apply_hide_kakao(bool(setting("hide_kakao", True)), starting=True)
@@ -2244,6 +2255,7 @@ def selftest():
     calls, keep_setting, saved_focus = [], [False], dict(FOCUS, opened=set(FOCUS["opened"]))
 
     class NoBusy:
+        front = None  # 맨 앞 앱(시험마다 바꿈)
         def __init__(self, *a, **k): pass
         def __enter__(self): return True
         def __exit__(self, *a): return False
@@ -2263,6 +2275,10 @@ def selftest():
         for r in ("A", "B", "C"):
             set_focus(r)
         assert not calls and FOCUS["opened"] == {"A", "B", "C"}  # 열어 두기: 옮길 때는 닫지 않음
+        NoBusy.front = "dev.ohmymessage.app"  # '떠남' 신호가 왔지만 이 앱이 여전히 앞: 닫지 않음(방을 여는 동안 카톡이 잠깐 앞에 온 것)
+        kakao_close_others(only_opened=True)
+        assert not calls and FOCUS["opened"] == {"A", "B", "C"}
+        NoBusy.front = "com.apple.Safari"
         kakao_close_others(only_opened=True)
         assert sorted(calls) == [("close", "A"), ("close", "B")] and FOCUS["opened"] == {"C"}  # 떠날 때: 연 방만, 보는 방(C)은 두기
     finally:
