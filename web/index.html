@@ -554,6 +554,8 @@ const KO = {
   "Could not convert the photo to JPEG.": "사진을 JPEG로 바꾸지 못했습니다.", "Could not convert the video to H.264 mp4.": "동영상을 H.264 mp4로 바꾸지 못했습니다.",
   "This video must be converted to H.264 mp4, which needs ffmpeg (brew install ffmpeg).": "이 동영상은 H.264 mp4로 바꿔야 해서 ffmpeg가 필요합니다(brew install ffmpeg).",
   "Something went wrong in oh-my-message. Try again.": "oh-my-message에서 문제가 생겼습니다. 다시 시도하세요.",
+  "Lost the connection to oh-my-message. It restarts by itself in a few seconds, then try again.": "oh-my-message와 연결이 끊겼습니다. 몇 초 안에 스스로 다시 뜨니, 그 뒤에 다시 시도하세요.",
+  "Lost the connection while sending. It may have been sent: check the chat before sending it again.": "보내는 중에 연결이 끊겼습니다. 보내졌을 수 있으니, 다시 보내기 전에 대화를 먼저 확인하세요.",
   "Something went wrong in KakaoTalk. Press Retry. If it keeps happening, quit and reopen KakaoTalk.": "카카오톡에서 문제가 생겼습니다. 다시 시도를 누르세요. 계속되면 카카오톡을 종료했다가 다시 여세요.",
   "KakaoTalk is closed. Open KakaoTalk and make sure you're signed in, then press Retry.": "카카오톡이 꺼져 있습니다. 카카오톡을 켜고 로그인돼 있는지 확인한 뒤 다시 시도를 누르세요.",
   "The message may have been sent, but it didn't show up in time. Check the chat in KakaoTalk before sending it again, so it isn't sent twice.": "메시지가 보내졌을 수도 있지만 제때 확인되지 않았습니다. 두 번 보내지 않도록 카카오톡에서 대화를 먼저 확인한 뒤 다시 보내세요.",
@@ -726,13 +728,18 @@ const ext = name => ((name || "").split(".").pop() || "").slice(0, 4).toUpperCas
 const spinner = label => { const s = el("span", "status"), i = el("span", "spin"); i.innerHTML = SPIN; s.append(i, label); return s; };
 const sig = m => (m.me ? 1 : 0) + "|" + (m.from || "") + "|" + (m.msg || "") + "|" + (m.file || "");
 
+const LOST = "Lost the connection to oh-my-message. It restarts by itself in a few seconds, then try again.",
+  LOST_SENDING = "Lost the connection while sending. It may have been sent: check the chat before sending it again.";
 async function api(path, body) {
   const opt = {headers: {"X-Token": TOKEN}};
   if (body) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   // 읽기는 서버가 멈춰도 영영 걸려 있지 않게 3분에 끊음. 보내기는 끊지 않음(서버는 뒤늦게 보내는데 실패로 보여 두 번 보내게 됨)
   if (!body && AbortSignal.timeout) opt.signal = AbortSignal.timeout(180000);
   try { return await checked(await fetch(path, opt)); }
-  catch (e) { return e.name === "TimeoutError" ? {error: "No response.", timeout: true} : {error: String(e), maybe_sent: path === "/send"}; }  // 보내는 중 끊김: 보내졌을 수 있음
+  catch (e) {  // 서버에 닿지 못함(다시 뜨는 중 등). 보내는 중이었으면 보내졌을 수 있음. 브라우저 원문("TypeError: Load failed")은 보여 주지 않음
+    if (e.name === "TimeoutError") return {error: "No response.", timeout: true};
+    return path === "/send" ? {error: LOST_SENDING, maybe_sent: true} : {error: LOST};
+  }
 }
 // 서버 토큰이 바뀌었으면(403) 화면을 새로 받아 옴
 async function checked(res) {
@@ -742,7 +749,7 @@ async function checked(res) {
 async function upload(r, f) {
   const q = "?p=" + r.p + "&room=" + encodeURIComponent(r.room) + pq(r) + "&name=" + encodeURIComponent(f.name || "image.png");
   try { return await checked(await fetch("/upload" + q, {method: "POST", headers: {"X-Token": TOKEN}, body: f})); }
-  catch (e) { return {error: String(e), maybe_sent: true}; }  // 올리는 중 끊김: 보내졌을 수 있음
+  catch (e) { return {error: LOST_SENDING, maybe_sent: true}; }  // 올리는 중 끊김: 보내졌을 수 있음
 }
 
 /* ---------- 첨부 미리보기 ---------- */
