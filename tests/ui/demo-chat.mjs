@@ -148,6 +148,12 @@ await js(`$("keepwin").click(); 1`); await waitFor(`!$("keepwin").classList.cont
 await js(`window.dispatchEvent(new Event("blur")); 1`);
 check("and not when it is off", await js(`window.__leave`) === 1);
 
+// 서버에 닿지 못할 때: 브라우저 원문("TypeError: Load failed") 대신 읽을 수 있는 안내. 보내는 중이었으면 '보내졌을 수 있음'
+const lost = JSON.parse(await js(`(async () => { const realFetch = window.fetch; window.fetch = () => Promise.reject(new TypeError("Load failed"));
+  const a = await api("/rooms"), b = await api("/send", {p: "k", room: "x", text: "y"}), c = await upload({p: "k", room: "x"}, new File(["x"], "a.png"));
+  window.fetch = realFetch; return JSON.stringify([a, b, c]); })()`));
+check("a lost connection gives readable messages", lost[0].error.startsWith("Lost the connection to oh-my-message") && !lost[0].maybe_sent && lost[1].error.startsWith("Lost the connection while sending") && lost[1].maybe_sent === true && lost[2].maybe_sent === true && !lost.some(x => /TypeError/.test(x.error)));
+
 // 홈으로: 대화 영역이 비고 새로 고침 줄도 사라짐
 await js(`goHome(); 1`);
 check("home hides the refresh row", await js(`!document.querySelector('.reload-row')`));
