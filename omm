@@ -199,7 +199,7 @@ def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True,
         # quiet(새로 고침 등 사용자가 누르지 않은 읽기): 같은 이름 방의 창을 다시 골라야 하는데 사용자가 카톡에 있으면 하지 않음.
         # 다시 고르기는 그 이름의 창을 모두 닫고 이쪽 방을 엶 → 사용자가 카톡에서 방금 연 같은 이름 창이 사라지고 다른 방이
         # 그 자리에 뜸(엉뚱한 방에 치게 됨). 잠금을 잡은 뒤의 맨 앞 앱으로 판단하므로, 이 앱의 조작 때문에 카톡이 잠깐 앞에 온 것은 아님
-        if quiet and pick and DUP_OPEN.get(room) != pick and busy.front == KAKAO_APP:
+        if quiet and pick and DUP_OPEN.get(room) != pick and front_app() == KAKAO_APP:
             return None, STALE
         for attempt in (1, 2):
             err = kakao_open_pick(room, pick)
@@ -1203,25 +1203,31 @@ def kakao_close_others(only_opened=False, retry=10):
     only_opened: 이 앱이 열어 둔 방(FOCUS["opened"])만 닫음. 앱을 떠날 때 씀: 사용자가 카톡에서 방금 연 창(알림을 눌러 연 방 등)은 닫지 않음."""
     if not AXWATCH.exists() or os.environ.get("OMM_DEMO"):  # 데모는 진짜 카톡 창을 건드리지 않음
         return
-    busy = KakaoBusy(main=False, restore="opened")
-    with FOCUS["lock"], busy:
+    if only_opened and (front_app() or "").startswith(APP_PREFIX):
+        # '떠남' 신호 뒤에도 이 앱이 앞에 있음: 방을 여는 동안 카톡이 잠깐 앞에 와서 생긴 신호(떠난 게 아님)이거나,
+        # Spotlight·Raycast 같은 창으로 떠나는 중(곧 다른 앱이 앞에 옴. 그때는 신호가 다시 오지 않음) → 0.3초마다 3초 동안 다시 확인.
+        # 카톡 조작 구간에 들어가기 전에 판단함: 들어가면 '조작 중' 표시가 1.5초 남아, 그사이 카톡으로 가면 창이 늦게 나옴
+        if retry > 0:
+            t = threading.Timer(0.3, close_others_soon, args=(True, retry - 1))
+            t.daemon = True
+            t.start()
+        return
+    with FOCUS["lock"], KakaoBusy(main=False, restore="opened"):
         keep = FOCUS["room"]
-        if only_opened and (busy.front or "").startswith(APP_PREFIX):
-            # '떠남' 신호 뒤에도 이 앱이 앞에 있음: 방을 여는 동안 카톡이 잠깐 앞에 와서 생긴 신호(떠난 게 아님)이거나,
-            # Spotlight·Raycast 같은 창으로 떠나는 중(곧 다른 앱이 앞에 옴. 그때는 신호가 다시 오지 않음) → 0.3초마다 3초 동안 다시 확인
-            if retry > 0:
-                t = threading.Timer(0.3, close_others_soon, args=(True, retry - 1))
-                t.daemon = True
-                t.start()
-            return
         if only_opened:
-            closed = sorted(FOCUS["opened"] - {keep})
-            for title in closed:
-                kakao_windows("close", title)
+            closed, kept = [], {keep}
+            for title in sorted(FOCUS["opened"] - {keep}):
+                # 사용자가 방금 카톡 알림을 눌러 연 방(카톡의 포커스 창)은 닫지 않음: 닫으면 그 클릭이 없던 일이 됨. 다음에 떠날 때 닫음
+                r = kakao_windows("close", title, "--unless-focused")
+                if r is not None and "kept" in r.stdout:
+                    kept.add(title)
+                else:
+                    closed.append(title)
+            FOCUS["opened"] &= kept
         else:
             r = kakao_windows("close-others", *([keep] if keep else []))
             closed = r.stdout.splitlines() if r else []
-        FOCUS["opened"] &= {keep}
+            FOCUS["opened"] &= {keep}
     for title in closed:
         DUP_OPEN.pop(title, None)  # 같은 이름 방: 닫았으니 고른 방 기억도 지움
 
@@ -2091,6 +2097,7 @@ def demo():
     globals().update(kakao_history=history, kakao_send=send, kakao_send_file=send_file, IG=DemoInstagram(),
                      kakao_top=lambda n=8, wait=True, **_: ([], "demo"), kakao_tail=lambda emit, **_: None, kakao_changes=lambda cb, **_: None,
                      perm_status=lambda group=None, **_: status, apply_hide_kakao=lambda on, **_: None,
+                     front_app=lambda: None,  # 데모는 진짜 화면 상태(카톡이 앞인지·잠겼는지)에 좌우되지 않음
                      setup_action=lambda body: ({"need_code": True, "message": "Enter the code from your authenticator app (or an 8-digit backup code)."}
                                                 if body.get("action") == "ig_login" and not body.get("code") else {"ok": True, "user": "alex.codes"}))
     if not SETTINGS_FILE.exists():
@@ -2182,16 +2189,15 @@ def selftest():
                               " / The send may have happened. Look at the chat in KakaoTalk before retrying; never retry blindly."))[1])
         assert kakao_run("X", 1, ["send"])[1].startswith("sent the message") and len(ran) == 1
         # 같은 이름 방을 다시 골라야 하는 조용한 읽기: 사용자가 카톡에 있으면 하지 않음(창을 닫고 다시 열지 않음)
-        Quiet.front, picked = KAKAO_APP, []
-        globals().update(kakao_open_pick=lambda room, pick: picked.append(pick))
+        picked, real_front2 = [], globals()["front_app"]
+        globals().update(kakao_open_pick=lambda room, pick: picked.append(pick), front_app=lambda: KAKAO_APP)
         DUP_OPEN.pop("X", None)
         assert kakao_run("X", 1, ["read"], quiet=True) == (None, STALE) and not picked and len(ran) == 1
         DUP_OPEN["X"] = 1  # 이미 그 방 창을 골라 둠: 다시 고를 필요가 없으므로 읽음
         kakao_run("X", 1, ["read"], quiet=True)
         assert len(ran) == 2
         DUP_OPEN.pop("X", None)
-        Quiet.front = None
-        globals().update(kakao_open_pick=lambda room, pick: None)
+        globals().update(kakao_open_pick=lambda room, pick: None, front_app=real_front2)
         globals().update(run_json=lambda cmd, **k: (ran.append(cmd), (None, "chat name 'X' matches 2 chats in the list"))[1])
         del ran[:]
         kakao_run("X", 1, ["send"])
@@ -2325,12 +2331,23 @@ def selftest():
             assert kakao_top(5, quiet=True)[0] == [{"name": "a"}] and len(ran_top) == 2
         finally:
             globals()["run_json"] = real_rj
-        NoBusy.front = "dev.ohmymessage.app"  # '떠남' 신호가 왔지만 이 앱이 여전히 앞: 닫지 않음(방을 여는 동안 카톡이 잠깐 앞에 온 것)
-        kakao_close_others(only_opened=True, retry=0)
-        assert not calls and FOCUS["opened"] == {"A", "B", "C"}
-        NoBusy.front = "com.apple.Safari"
-        kakao_close_others(only_opened=True)
-        assert sorted(calls) == [("close", "A"), ("close", "B")] and FOCUS["opened"] == {"C"}  # 떠날 때: 연 방만, 보는 방(C)은 두기
+        real_front = globals()["front_app"]
+        try:
+            globals()["front_app"] = lambda: "dev.ohmymessage.app"  # '떠남' 신호가 왔지만 이 앱이 여전히 앞: 닫지 않음
+            kakao_close_others(only_opened=True, retry=0)
+            assert not calls and FOCUS["opened"] == {"A", "B", "C"}
+            globals()["front_app"] = lambda: KAKAO_APP
+            # 떠날 때: 연 방만 닫고 보는 방(C)은 두기. 사용자가 카톡에서 방금 연 방(포커스 창, 도우미가 "kept")은 닫지 않고 다음에 닫음
+            globals()["kakao_windows"] = lambda *a: (calls.append(a), type("R", (), {"stdout": "kept\n" if a[1] == "B" else ""})())[1]
+            kakao_close_others(only_opened=True)
+            assert sorted(calls) == [("close", "A", "--unless-focused"), ("close", "B", "--unless-focused")] and FOCUS["opened"] == {"B", "C"}
+            del calls[:]
+            globals()["kakao_windows"] = lambda *a: calls.append(a)
+            globals()["front_app"] = lambda: "com.apple.Safari"
+            kakao_close_others(only_opened=True)
+            assert calls == [("close", "B", "--unless-focused")] and FOCUS["opened"] == {"C"}
+        finally:
+            globals()["front_app"] = real_front
     finally:
         globals().update(real)
         FOCUS.update(saved_focus)

@@ -632,7 +632,7 @@ const POLL_MS = {k: 15000, i: 60000};  // 보조 확인(새 메시지는 실시�
 const SPIN = '<svg width="14" height="14" viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v6M12 15v6M3 12h6M15 12h6M5.6 5.6l4.2 4.2M14.2 14.2l4.2 4.2M5.6 18.4l4.2-4.2M14.2 9.8l4.2-4.2"/></g></svg>';
 let igConn = {ig: "ok"};  // 인스타 연결 상태(/rooms): ig = ok | connecting | off, ig_error, ig_installed
 let rooms = [], cur = null, sideErr = "", lastFrom = null, staged = [], queue = Promise.resolve();
-let shown = [], seenIds = new Set(), pending = [], pollTimer = null, refreshing = null, again = false, refreshedAt = 0, pollInFlight = false;
+let shown = [], seenIds = new Set(), pending = [], pollTimer = null, refreshing = null, again = false, refreshedAt = 0;
 let view = localStorage.getItem("kc.view") || "all";
 let profName = "";
 // 디자인별 문구·첫 화면. 구조는 같고 CSS(body[data-theme])가 색·배치를 바꿈
@@ -932,14 +932,14 @@ function overlap(old, now) {
 // poll: 놓친 메시지 대비 보조 확인(사용자가 카톡을 직접 쓰는 중이면 서버가 카톡을 건드리지 않음)
 async function refresh(r, poll) {
   if (cur !== r || document.hidden) return;
-  if (refreshing) { again = true; return refreshing; }  // 읽는 중에 또 바뀌면 끝나고 한 번 더(그것까지 끝나야 돌아옴)
-  pollInFlight = !!poll;
+  // 읽는 중에 또 요청이 오면 끝나고 한 번 더(그것까지 끝나야 돌아옴). 겹친 것이 보조 확인뿐이면 보조 확인으로 다시 함:
+  // 진짜 읽기로 바꾸면 사용자가 카톡을 쓰는 동안에도 건너뛰지 않게 됨
+  if (refreshing) { again = again === "read" || !poll ? "read" : "poll"; return refreshing; }
   refreshing = (async () => {
     await readNow(r, poll);
-    pollInFlight = false;
-    while (again && cur) { again = false; await readNow(cur); }  // 그사이 방을 옮겼으면 지금 방을
+    while (again && cur) { const kind = again; again = false; await readNow(cur, kind === "poll"); }  // 그사이 방을 옮겼으면 지금 방을
   })();
-  try { await refreshing; } finally { refreshing = null; again = false; pollInFlight = false; }
+  try { await refreshing; } finally { refreshing = null; again = false; }
 }
 async function readNow(r, poll) {
   refreshedAt = Date.now();
@@ -1276,10 +1276,13 @@ document.addEventListener("keydown", e => {
   if (e.metaKey && e.key === "\\") { e.preventDefault(); setCollapsed(!$("side").classList.contains("collapsed")); }
 });
 // 앱으로 돌아오면 바로 맞춤(두 이벤트가 함께 오므로 방금 읽었으면 건너뜀)
-// 보조 확인(poll)이 진행 중이면 서버가 건너뛰는 중일 수 있으므로(사용자가 카톡에 있었음), 끝난 뒤 한 번 더 읽게 함
+// 읽기가 진행 중이면 서버가 건너뛰는 중일 수 있으므로(사용자가 카톡에 있었음), 끝난 뒤 한 번 더 읽게 함.
+// focus와 visibilitychange가 함께 오므로 0.3초 안의 두 번째는 같은 '돌아옴'으로 봄
+let cameBackAt = 0;
 const comeBack = () => {
-  if (document.hidden || !cur) return;
-  if (refreshing && pollInFlight) again = true;
+  if (document.hidden || !cur || Date.now() - cameBackAt < 300) return;
+  cameBackAt = Date.now();
+  if (refreshing) again = "read";
   else if (Date.now() - refreshedAt > 2000) refresh(cur);
 };
 document.addEventListener("visibilitychange", comeBack);

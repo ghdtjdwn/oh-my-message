@@ -155,13 +155,14 @@ const lost = JSON.parse(await js(`(async () => { const realFetch = window.fetch;
 check("a lost connection gives readable messages", lost[0].error.startsWith("Lost the connection to oh-my-message") && !lost[0].maybe_sent && lost[1].error.startsWith("Lost the connection while sending") && lost[1].maybe_sent === true && lost[2].maybe_sent === true && !lost.some(x => /TypeError/.test(x.error)));
 
 // 건너뛴 보조 확인 직후 앱으로 돌아옴: '방금 읽음'으로 치지 않고 바로 다시 읽음. 실제로 읽은 직후에는 두 번 읽지 않음
+await js(`stopPolling(); 1`);  // 이 묶음은 읽기 횟수를 세므로 15초 주기 확인이 끼어들지 않게 멈춤
 await js(`window.__h = []; const apiBack = api; window.__skip = true;
   window.api = async (u, b) => { if (u.startsWith("/history") && !b) { window.__h.push(u.includes("poll=1") ? "poll" : "read"); if (window.__skip) return {skipped: true}; } return apiBack(u, b); }; 1`);
 await js(`refresh(cur, true).then(() => { window.__skip = false; window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); }); 1`);
 await sleep(1500);
 check("coming back right after a skipped poll reads the chat once", JSON.stringify(await js(`window.__h`)) === '["poll","read"]', JSON.stringify(await js(`window.__h`)));
 await js(`window.dispatchEvent(new Event("focus")); 1`); await sleep(600);
-check("and not again within two seconds of a real read", (await js(`window.__h.length`)) === 2);
+check("and not again within two seconds of a real read", (await js(`window.__h.length`)) === 2, JSON.stringify(await js(`window.__h`)));
 // 보조 확인이 오가는 도중에 돌아옴: 그 확인이 건너뛰어져도, 끝난 뒤 한 번 더 읽음
 await sleep(2200);
 await js(`window.__h = []; window.__skip = true;
@@ -169,6 +170,16 @@ await js(`window.__h = []; window.__skip = true;
   refresh(cur, true); setTimeout(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); }, 60); 1`);
 await sleep(1500);
 check("coming back while a poll is in flight reads once after it", JSON.stringify(await js(`window.__h`)) === '["poll","read"]', JSON.stringify(await js(`window.__h`)));
+// 읽는 도중에 보조 확인이 겹침: 끝난 뒤의 한 번도 보조 확인으로 감(서버가 사용자가 카톡에 있을 때 건너뛸 수 있게). 진짜 요청이 겹치면 진짜 읽기로
+await sleep(2200);
+await js(`window.__h = []; window.api = async (u, b) => { if (u.startsWith("/history") && !b) { window.__h.push(u.includes("poll=1") ? "poll" : "read"); await new Promise(f => setTimeout(f, 250)); } return apiBack(u, b); };
+  refresh(cur); setTimeout(() => refresh(cur, true), 50); 1`);
+await sleep(1500);
+check("a poll that overlaps a read is repeated as a poll", JSON.stringify(await js(`window.__h`)) === '["read","poll"]', JSON.stringify(await js(`window.__h`)));
+await js(`window.__h = []; refresh(cur, true); setTimeout(() => refresh(cur, true), 40); setTimeout(() => refresh(cur), 80); 1`);
+await sleep(1500);
+check("a real refresh that overlaps is repeated as a real read", JSON.stringify(await js(`window.__h`)) === '["poll","read"]', JSON.stringify(await js(`window.__h`)));
+await js(`startPolling(cur); 1`);
 await js(`window.api = apiBack; 1`);
 
 // 홈으로: 대화 영역이 비고 새로 고침 줄도 사라짐
