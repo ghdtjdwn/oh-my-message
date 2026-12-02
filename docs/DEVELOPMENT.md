@@ -22,6 +22,7 @@ CH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 "$CH" --headless=new --disable-gpu --user-data-dir=/tmp/omm-chrome --remote-debugging-port=9333 about:blank &
 TOKEN=$(cat ~/.cache/oh-my-message/token)
 node tests/ui/sidebar-views.mjs http://127.0.0.1:8765/ /tmp
+node tests/ui/kakao-failed-send.mjs http://127.0.0.1:8765/ "<나와의 채팅 이름>" "$TOKEN"   # 보내기를 도중에 죽여 실제 실패를 만들고 경고·다시 보내기·입력창 글 옮기기를 확인
 node tests/ui/demo-chat.mjs http://127.0.0.1:8766/            # `./omm demo`에서: 방 열기·새로 고침·빠른 방 옮기기·보내기(진짜 카톡·인스타는 건드리지 않음)
 node tests/ui/connections.mjs http://127.0.0.1:8765/ /tmp   # 연결 현황: 항목별 확인 중 → 결과
 node tests/ui/chat.mjs http://127.0.0.1:8765/ /tmp <사진> <동영상> <문서> "<나와의 채팅 이름>" "$TOKEN"
