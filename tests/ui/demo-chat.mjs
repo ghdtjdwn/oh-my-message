@@ -56,6 +56,16 @@ await js(`es.onmessage({data: JSON.stringify({type: "change", p: cur.p, room: cu
 check("and ignores a change event for the other same-name chat", await js(`window.__hist`) === 1);
 await js(`delete cur.pick; window.api = apiSame; 1`);
 
+// 첨부 두 개 중 하나만 실패: 보내진 쪽은 표시해 두었다가, 대화를 통째로 다시 그릴 때 말풍선에서 빠짐(기록에 든 것과 두 번 보이지 않게)
+await js(`(async () => { const realUp = upload; window.upload = async (r, f) => f.name === "ok.png" ? {name: "ok.png"} : {error: "nope"};
+  const fs = [new File(["x"], "ok.png", {type: "image/png"}), new File(["y"], "bad.png", {type: "image/png"})];
+  await deliver(cur, "", fs, mine("", fs)); window.upload = realUp; })()`);
+const part = `(() => { const b = document.querySelector('.col > .msg.me:not(.hist)'); return b ? [b.querySelectorAll('.atts > *').length, b.querySelectorAll('.atts > .sent-ok').length, !!b.querySelector('.status.err')] : null; })()`;
+check("a partly failed send marks what did go out", JSON.stringify(await js(part)) === "[2,1,true]", JSON.stringify(await js(part)));
+await js(`renderHistory(cache.get(key(cur)) || [], cur); 1`);
+check("a full redraw keeps only the failed attachment in that bubble", JSON.stringify(await js(part)) === "[1,0,true]", JSON.stringify(await js(part)));
+await js(`document.querySelector('.col > .msg.me:not(.hist)')?.remove(); pending.length = 0; 1`);
+
 // 보내기: 내 메시지가 한 번만 보임
 const text = "demo send " + Date.now();
 await js(`(() => { const t = $("t"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input")); $("send").click(); })()`);
