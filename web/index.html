@@ -540,7 +540,8 @@ const KO = {
   // 서버가 보내는 안내
   "Enter your username and password.": "사용자 이름과 비밀번호를 입력하세요.", "Files up to 300 MB can be sent.": "300MB까지 보낼 수 있습니다.",
   "The upload was interrupted.": "업로드가 중단됐습니다.", "Instagram disconnected. Reconnecting…": "인스타그램 연결이 끊겼습니다. 다시 연결하는 중…",
-  "Instagram did not answer in time.": "인스타그램이 제때 응답하지 않았습니다.", "Instagram DMs accept photos and videos only.": "인스타그램 DM에는 사진과 동영상만 보낼 수 있습니다.",
+  "Instagram did not answer in time.": "인스타그램이 제때 응답하지 않았습니다.",
+  "Instagram didn't confirm the message in time. It may have been sent: check the chat before sending it again.": "인스타그램이 제때 확인해 주지 않았습니다. 보내졌을 수 있으니, 다시 보내기 전에 대화를 먼저 확인하세요.", "Instagram DMs accept photos and videos only.": "인스타그램 DM에는 사진과 동영상만 보낼 수 있습니다.",
   "KakaoTalk's main window is minimized. Click KakaoTalk in the Dock to bring it back, then try again.": "카카오톡 메인 창이 최소화돼 있습니다. Dock에서 카카오톡을 눌러 되돌린 뒤 다시 시도하세요.",
   "Accessibility permission is missing. Open Settings (top right) → Connections → Accessibility.": "손쉬운 사용 권한이 없습니다. 설정(오른쪽 위) → 연결 → 손쉬운 사용을 여세요.",
   "Photos and files need the KakaoTalk chat window on the current desktop. Turn on \"KakaoTalk on all desktops\" in Settings, or close that chat window and send again.": "사진과 파일을 보내려면 카카오톡 채팅창이 지금 데스크톱에 있어야 합니다. 설정에서 \"모든 데스크톱에 카카오톡 표시\"를 켜거나, 그 채팅창을 닫고 다시 보내세요.",
@@ -887,7 +888,7 @@ function renderHistory(msgs, r, keep = false) {  // keep: 스크롤 위치 그�
   const c = col();
   if (!c) return;
   markGroup(r, msgs);
-  c.querySelectorAll(".hist").forEach(e => e.remove());
+  c.querySelectorAll(".hist, .msg.me:not(.hist) .sent-ok").forEach(e => e.remove());
   const after = c.firstChild;  // 기록을 기다리는 동안 보낸 메시지는 아래에 남김
   lastFrom = null;
   msgs.forEach(m => { const b = historyItem(m, r); b.classList.add("hist"); b.style.animation = "none"; c.insertBefore(b, after); });
@@ -1066,11 +1067,11 @@ async function deliver(r, text, files, st, discard = false) {
     if (igMedia) continue;
     if (IMG.test(f.name || "image.png") && !/\.hei[cf]$/i.test(f.name || "")) sent.photos++; else sent.files.push(d.name || f.name);
   }
-  let textFailed = false, draft = false;
+  let textFailed = false, draft = false, maybe = false;
   if (text) {
     sent.text = text; early();
     const d = await api("/send", {p: r.p, room: r.room, pick: r.pick, text, discard_draft: discard});
-    if (d.error) { textFailed = true; draft = d.draft; errors.push({label: "Couldn't send", msg: d.error}); sent.text = ""; }
+    if (d.error) { textFailed = true; draft = d.draft; maybe = d.maybe_sent; errors.push({label: "Couldn't send", msg: d.error}); sent.text = ""; }
     if (d.discarded) keepDraft(d.discarded);
   }
   if (sent.text || sent.files.length || sent.photos) early();
@@ -1082,7 +1083,12 @@ async function deliver(r, text, files, st, discard = false) {
     const t = Date.now(); setTimeout(() => { if (cur === r && pushedAt < t) refresh(r); }, 1500);
     return;
   }
+  // 일부만 실패: 보내진 첨부·글에 표시해 두었다가, 대화를 통째로 다시 그릴 때 이 말풍선에서 뺌(기록에 든 것과 두 번 보이지 않게)
+  const bubble = st.parentNode, left = bubble ? [...bubble.querySelectorAll(".atts > :not(.sent-ok)")] : [];
+  files.forEach((f, i) => { if (!failedFiles.includes(f)) left[i]?.classList.add("sent-ok"); });
+  if (text && !textFailed) bubble?.querySelector(".text")?.classList.add("sent-ok");
   st = setStatus(st, "error", errors, () => { queue = queue.then(() => deliver(r, textFailed ? text : "", failedFiles, st)); });
+  if (maybe) setTimeout(() => { if (cur === r) refresh(r); }, 1000);  // 보내졌을 수 있음: 대화를 바로 다시 읽어 실제로 갔는지 보이게
   if (draft && !failedFiles.length) {  // 카톡 입력창에 남은 글: 지우고 보내기(지운 글은 이쪽 입력창으로 옮김)
     const b = el("button", "", "Move it here and send");
     b.onclick = () => { queue = queue.then(() => deliver(r, text, [], st, true)); };

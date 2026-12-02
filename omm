@@ -74,6 +74,9 @@ def front_app():
 BUSY_FLAG = DATA / "ax-busy"
 KAKAO_APP = "com.kakao.KakaoTalkMac"
 LOCKED_APP = "com.apple.loginwindow"  # 화면이 잠겼을 때 맨 앞 앱
+MAYBE_SENT_RAW = "The send may have happened"  # openkakao가 '보냈는지 확실하지 않음'(DeliveryUncertain)에 항상 붙이는 안내
+MAYBE_SENT = ("The message may have been sent, but it didn't show up in time. "
+              "Check the chat in KakaoTalk before sending it again, so it isn't sent twice.")
 SEARCH_LEFT = "filtered by the search term"  # 방 목록이 카톡 검색으로 걸러져 있어 방을 못 찾음(보낸 것 없음)
 MAIN_ERRS = ("context menu", "main chat-list window", "expected menu")  # 방을 열지 못함(보낸 것 없음): 메인 창 문제
 WINDOWS = {"main_shown": 0.0, "opened": 0.0}  # 메인 창을 마지막으로 확인한 때, 카톡 창이 마지막으로 새로 열린 때(kakao-axwatch가 알림)
@@ -94,8 +97,11 @@ class KakaoBusy:
         self.wait, self.main, self.restore, self.known_front = wait, main, restore, front  # front: 방금 확인한 맨 앞 앱(다시 묻지 않음)
 
     def __enter__(self):
+        waited = time.time()
         if not AX.acquire(blocking=self.wait):
             return False
+        if time.time() - waited > 0.3:
+            self.known_front = None  # 미리 확인한 맨 앞 앱은 줄 서기 전 것: 그사이 사용자가 카톡으로 갔을 수 있음
         try:
             DATA.mkdir(parents=True, exist_ok=True)
             self.token, self.start = str(time.time_ns()), time.time()
@@ -188,7 +194,7 @@ def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True,
                 if pre:
                     pre()
                 data, err = run_json(cmd, timeout=timeout, stderr=stderr)
-            if attempt == 2 or not err:
+            if attempt == 2 or not err or MAYBE_SENT_RAW in err:
                 break
             if "main chat-list window is minimized" in err and PARK_FLAG.exists():
                 kakao_windows("park")  # 숨긴 상태에선 최소화를 풀고 다시 화면 밖에 둠(보이지 않음)
@@ -318,6 +324,8 @@ def kakao_hint(err, fallback=KAKAO_FAIL):
         return err
     if "composer already holds a" in err:
         return DRAFT_ERR
+    if MAYBE_SENT_RAW in err or "no additional exact-text bubble appeared" in err or "outcome is uncertain" in err:
+        return MAYBE_SENT  # 맨 앞에서 판단: 안쪽 오류에 섞인 다른 문구("another desktop" 등) 때문에 '다시 보내라'로 바뀌지 않게
     if "neither 전송 nor Return sent the message" in err:
         return "KakaoTalk didn't take the message, so nothing was sent. Try again."
     m = re.search(r"chat name '(.+?)' matches (\d+) chats", err or "")
@@ -337,9 +345,6 @@ def kakao_hint(err, fallback=KAKAO_FAIL):
         return "KakaoTalk's chat search is open, so chats can't be opened. Clear the search box in KakaoTalk, then press Retry."
     if "is not running" in err:
         return "KakaoTalk is closed. Open KakaoTalk and make sure you're signed in, then press Retry."
-    if "no additional exact-text bubble appeared" in err or "outcome is uncertain" in err:
-        return ("The message may have been sent, but it didn't show up in time. "
-                "Check the chat in KakaoTalk before sending it again, so it isn't sent twice.")
     if "timed out after" in err:  # subprocess 시간 초과(원문엔 보낸 글이 들어 있어 보여 주지 않음)
         return "KakaoTalk didn't respond in time. If it looks frozen, quit and reopen it, then press Retry."
     if "Failed to decrypt KakaoTalk database" in err or "Is KakaoTalk installed and logged in" in err:
@@ -651,9 +656,9 @@ def kakao_changes(publish_change):
             parts = line.rstrip("\n").split("\t")
             if len(parts) == 3 and parts[0] == "change" and parts[2] != "KakaoTalk":  # 메인 창(방 목록)은 제외
                 if parts[1] == "AXWindowCreated":
+                    DUP_OPEN.pop(parts[2], None)  # 같은 이름 방: 어느 쪽 창인지 다시 맞추게(조작 중에 사용자가 다른 쪽을 열었을 수 있음)
                     if AX.locked():  # 이 앱이 방금 연 창: 곧 읽으므로 또 읽지 않음
                         continue
-                    DUP_OPEN.pop(parts[2], None)  # 사용자가 연 창
                 guarded("kakao change", publish_change, "k", parts[2])
         p.wait()
         time.sleep(5)  # 카톡 재시작 등으로 끝나면 다시 띄움
@@ -671,6 +676,10 @@ def ig_node():
     with cli.open() as f:
         first = f.readline()
     return (first[2:].strip() if first.startswith("#!") else "node"), cli.parent
+
+
+IG_TIMEOUT = "Instagram did not answer in time."
+IG_MAYBE_SENT = "Instagram didn't confirm the message in time. It may have been sent: check the chat before sending it again."
 
 
 class Instagram:
@@ -805,7 +814,7 @@ class Instagram:
             return None, "Instagram disconnected. Reconnecting…"
         if not slot["done"].wait(timeout):
             self.pending.pop(i, None)
-            return None, "Instagram did not answer in time."
+            return None, IG_TIMEOUT
         r = slot["res"]
         return (None, r["error"]) if r.get("error") else (r.get("data"), None)
 
@@ -836,6 +845,8 @@ class Instagram:
         _, err = self.call("send", thread=thread, text=text)
         if not err:
             save_last("i", thread, self.title(thread))
+        if err == IG_TIMEOUT:  # 답이 늦을 뿐 보내졌을 수 있음: 그냥 '다시 시도'하면 두 번 감
+            return IG_MAYBE_SENT
         return err
 
 
@@ -1756,7 +1767,8 @@ def serve(port=WEB_PORT):
             if err:  # 보내기 실패만 web.log에 남김(내용·방 이름 없이)
                 why = err.split("\n")[0].replace(room, "<room>") if room else err.split("\n")[0]  # 안내 문장만(원문·방 이름 없이)
                 print(f"{datetime.now():%m-%d %H:%M:%S} send failed p={p} {time.time() - t0:.1f}s: {why}", flush=True)
-            self.reply({"error": err, "draft": err == DRAFT_ERR, "discarded": draft} if err else {"ok": True, "discarded": draft})
+            self.reply({"error": err, "draft": err == DRAFT_ERR, "maybe_sent": err in (MAYBE_SENT, IG_MAYBE_SENT), "discarded": draft}
+                       if err else {"ok": True, "discarded": draft})
 
         def upload(self, q, n):
             p, room = q.get("p"), q.get("room", "")
@@ -2065,6 +2077,30 @@ def selftest():
     assert kakao_hint("chat 'x' not found") == KAKAO_FAIL + "\nchat 'x' not found"
     assert kakao_hint("KakaoTalk is not running (`com.kakao.KakaoTalkMac` not found) / Launch it").startswith("KakaoTalk is closed.")
     assert kakao_hint(None) is None
+    for why in ("the composer changed after 전송 was pressed", "Return delivery failed after commit began", "the photo may have been sent but x",
+                "sent the message but target-window verification became ambiguous: chat name 'X' matches 2 open windows exactly"):
+        assert kakao_hint(why + " / The send may have happened. Look at the chat in KakaoTalk before retrying; never retry blindly.") == MAYBE_SENT
+    # 보냈을 수도 있는 오류는 같은 이름 방이어도 다시 실행하지 않음(두 번 보내지 않게)
+    real_k = {k: globals()[k] for k in ("run_json", "KakaoBusy", "kakao_open_pick")}
+    ran = []
+
+    class Quiet:
+        start = 0
+        front = None
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return True
+        def __exit__(self, *a): return False
+    try:
+        globals().update(KakaoBusy=Quiet, kakao_open_pick=lambda room, pick: None, run_json=lambda cmd, **k: (
+            ran.append(cmd), (None, "sent the message but target-window verification became ambiguous: chat name 'X' matches 2 open windows exactly"
+                              " / The send may have happened. Look at the chat in KakaoTalk before retrying; never retry blindly."))[1])
+        assert kakao_run("X", 1, ["send"])[1].startswith("sent the message") and len(ran) == 1
+        globals().update(run_json=lambda cmd, **k: (ran.append(cmd), (None, "chat name 'X' matches 2 chats in the list"))[1])
+        del ran[:]
+        kakao_run("X", 1, ["send"])
+        assert len(ran) == 2  # 아무것도 보내지 않은 거절은 창을 다시 맞춰 한 번 더
+    finally:
+        globals().update(real_k)
     assert kakao_hint("chat 'x' is not in KakaoTalk's chat list, which is filtered by the search term 'abc'").startswith("KakaoTalk's chat search is open")
     assert kakao_hint("could not find KakaoTalk's main chat-list window (closed, or on another Space where no Accessibility client has seen it yet)").startswith("Could not open this chat")
     assert kakao_hint("the 'x' chat window is on another desktop, where KakaoTalk's file panel takes no choice").startswith("Photos and files")
