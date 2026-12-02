@@ -131,7 +131,7 @@ class KakaoBusy:
             if self.front and not user_in_kakao and front_app() == KAKAO_APP:
                 if self.restore is True or (self.restore == "opened" and WINDOWS["opened"] >= self.start):
                     subprocess.run(["open", "-b", self.front])
-                    WINDOWS["restored"] = time.time()
+                    WINDOWS["restored"] = time.monotonic()
                 else:
                     user_in_kakao = True
         finally:
@@ -1178,7 +1178,7 @@ FOCUS = {"room": False, "gen": 0, "lock": threading.Lock(), "opened": set(), "di
 
 def set_focus(room, defer=False):
     """화면이 방을 엶: 그 방 창만 남기고 다른 카톡 채팅창을 닫음(뒤에서). 이번 열기의 번호를 돌려줌.
-    설정 keep_windows가 켜져 있으면 여기서는 닫지 않고, 사용자가 이 앱을 떠날 때(close_on_leave) 닫음:
+    설정 keep_windows가 켜져 있으면 여기서는 닫지 않고, 사용자가 이 앱을 떠날 때(/leave) 닫음:
     그동안 본 방은 창이 열려 있어 다시 열 때 4초가 아니라 0.3초."""
     FOCUS["gen"] += 1
     if FOCUS["room"] != room:
@@ -1213,7 +1213,7 @@ def kakao_leave(gen, tries=100, pause=0.3):
     - 그 밖(카톡·다른 앱이 앞): 떠남 → 닫음. 카톡 조작 구간에는 이때만 들어감('조작 중' 표시가 남아 카톡 창이 늦게 나오지 않게)"""
     while gen == FOCUS["leave"]:
         front = front_app()
-        if front == KAKAO_APP and (AX.locked() or time.time() - WINDOWS["restored"] < 1):
+        if front == KAKAO_APP and (AX.locked() or time.monotonic() - WINDOWS["restored"] < 1):
             pass
         elif (front or "").startswith(APP_PREFIX):
             tries -= 1
@@ -2372,12 +2372,12 @@ def selftest():
             AX.acquire()
             seen = []
             globals()["front_app"] = lambda: (seen.append(1), len(seen) == 50 and AX.release(), KAKAO_APP if len(seen) < 50 else app)[2]
-            NoBusy.front = app
+            NoBusy.front = KAKAO_APP  # 기다리지 않고 닫으러 들어가면 닫히게 둠(기다림이 빠지면 이 시험이 실패하도록)
             kakao_leave(7, tries=3, pause=0)
             assert len(seen) == 53 and not calls and not AX.locked()
             # 조작을 끝내고 방금 이 앱을 다시 앞으로 부른 직후(아직 카톡이 앞으로 보임)도 기다림
-            WINDOWS["restored"] = time.time()
-            assert leave([KAKAO_APP, KAKAO_APP, app], tries=2) == 5 and not calls
+            WINDOWS["restored"] = time.monotonic()
+            assert leave([KAKAO_APP, KAKAO_APP, app], after_lock=KAKAO_APP, tries=2) == 5 and not calls
             WINDOWS["restored"] = 0.0
             # 새 '떠남' 신호가 오면 앞선 확인은 그만둠
             FOCUS["leave"] = 8
