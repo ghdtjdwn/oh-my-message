@@ -944,6 +944,7 @@ async function readNow(r, poll) {
   const job = busyStart();
   const d = await api(hist(r, r.p === "i" ? 10 : 20) + (poll ? "&poll=1" : ""));  // 인스타는 한 페이지(10여 개)가 0.5초, 두 페이지면 1초
   busyEnd(job);
+  if (d.skipped) refreshedAt = 0;  // 건너뛴 확인은 '방금 읽음'이 아님: 이 앱으로 돌아오면 바로 다시 읽게
   if (cur !== r || d.skipped || d.stale || (poll && d.timeout)) return;  // 보조 확인이 긴 전송 뒤에 줄 서다 끊긴 건 오류가 아님
   if (d.error || !d.messages) { refreshError(d.error || "No response.", r); return; }
   refreshError(null); stamp();
