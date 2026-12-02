@@ -66,6 +66,31 @@ await js(`renderHistory(cache.get(key(cur)) || [], cur); 1`);
 check("a full redraw keeps only the failed attachment in that bubble", JSON.stringify(await js(part)) === "[1,0,true]", JSON.stringify(await js(part)));
 await js(`document.querySelector('.col > .msg.me:not(.hist)')?.remove(); pending.length = 0; 1`);
 
+// 다시 시도 버튼: 앞선 전송이 줄 서 있어 화면이 안 바뀔 때 두 번 눌러도 한 번만 다시 보냄
+const typeAndSend = t => js(`(() => { const e = $("t"); e.value = ${JSON.stringify("__T__")}; e.dispatchEvent(new Event("input")); $("send").click(); })()`.replace("__T__", t));
+await js(`window.__sends = []; window.__reply = () => ({error: "nope"}); const apiSend = api;
+  window.api = async (u, b) => { if (u !== "/send") return apiSend(u, b); window.__sends.push(b.text); await new Promise(f => setTimeout(f, 400)); return window.__reply(b); }; 1`);
+await typeAndSend("retry once");
+check("a failed send shows Retry", await waitFor(`document.querySelector('.col .status.err > button')?.textContent === "Retry"`));
+await js(`(() => { const b = document.querySelector('.col .status.err > button'); b.click(); b.click(); })()`); await sleep(1500);
+check("clicking Retry twice sends once more, not twice", await js(`window.__sends.length`) === 2, String(await js(`window.__sends.length`)));
+await js(`document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => e.remove()); pending.length = 0; window.__sends = []; 1`);
+
+// 보내졌을 수 있음: 버튼은 '다시 보내기', 다시 읽은 대화에 그 글이 있으면 경고가 사라짐
+await js(`window.__reply = () => ({error: "The message may have been sent, but it didn't show up in time. Check the chat in KakaoTalk before sending it again, so it isn't sent twice.", maybe_sent: true}); 1`);
+await typeAndSend("maybe gone");
+check("a may-have-been-sent result offers Send again, not Retry", await waitFor(`document.querySelector('.col .status.err > button')?.textContent === "Send again"`));
+await js(`appendItems(cur, [{t: "10:00", from: null, me: true, msg: "maybe gone"}]); 1`);
+check("when the chat shows the message after all, the warning goes away and it is shown once", await js(`!document.querySelector('.col .status.err') && [...document.querySelectorAll('.col .msg .text')].filter(e => e.textContent === "maybe gone").length === 1`));
+
+// 파일은 확실히 실패, 글은 보내졌을 수 있음: 다시 시도는 파일만 다시 보냄(글이 두 번 가지 않게)
+await js(`window.__ups = 0; const upMix = upload; window.upload = async (r, f) => { window.__ups++; return {error: "nope"}; }; window.__sends = [];
+  (async () => { const fs = [new File(["x"], "bad.png", {type: "image/png"})]; await deliver(cur, "mixed text", fs, mine("mixed text", fs)); })(); 1`);
+check("mixed failure shows Retry", await waitFor(`document.querySelector('.col .status.err > button')?.textContent === "Retry"`));
+await js(`document.querySelector('.col .status.err > button').click(); 1`); await sleep(1200);
+check("Retry re-sends only the file that failed for sure", await js(`window.__ups`) === 2 && await js(`window.__sends.length`) === 1, `uploads ${await js(`window.__ups`)}, text sends ${await js(`window.__sends.length`)}`);
+await js(`window.upload = upMix; window.api = apiSend; document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => e.remove()); pending.length = 0; 1`);
+
 // 보내기: 내 메시지가 한 번만 보임
 const text = "demo send " + Date.now();
 await js(`(() => { const t = $("t"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input")); $("send").click(); })()`);
