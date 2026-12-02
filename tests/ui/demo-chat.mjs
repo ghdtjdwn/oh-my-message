@@ -64,7 +64,7 @@ const part = `(() => { const b = document.querySelector('.col > .msg.me:not(.his
 check("a partly failed send marks what did go out", JSON.stringify(await js(part)) === "[2,1,true]", JSON.stringify(await js(part)));
 await js(`renderHistory(cache.get(key(cur)) || [], cur); 1`);
 check("a full redraw keeps only the failed attachment in that bubble", JSON.stringify(await js(part)) === "[1,0,true]", JSON.stringify(await js(part)));
-await js(`document.querySelector('.col > .msg.me:not(.hist)')?.remove(); pending.length = 0; 1`);
+await js(`document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => { settled(e); e.remove(); }); pending.length = 0; 1`);
 
 // 다시 시도 버튼: 앞선 전송이 줄 서 있어 화면이 안 바뀔 때 두 번 눌러도 한 번만 다시 보냄
 const typeAndSend = t => js(`(() => { const e = $("t"); e.value = ${JSON.stringify("__T__")}; e.dispatchEvent(new Event("input")); $("send").click(); })()`.replace("__T__", t));
@@ -74,7 +74,7 @@ await typeAndSend("retry once");
 check("a failed send shows Retry", await waitFor(`document.querySelector('.col .status.err > button')?.textContent === "Retry"`));
 await js(`(() => { const b = document.querySelector('.col .status.err > button'); b.click(); b.click(); })()`); await sleep(1500);
 check("clicking Retry twice sends once more, not twice", await js(`window.__sends.length`) === 2, String(await js(`window.__sends.length`)));
-await js(`document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => e.remove()); pending.length = 0; window.__sends = []; 1`);
+await js(`document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => { settled(e); e.remove(); }); pending.length = 0; window.__sends = []; 1`);
 
 // 보내졌을 수 있음: 버튼은 '다시 보내기', 다시 읽은 대화에 그 글이 있으면 경고가 사라짐
 await js(`window.__reply = () => ({error: "The message may have been sent, but it didn't show up in time. Check the chat in KakaoTalk before sending it again, so it isn't sent twice.", maybe_sent: true}); 1`);
@@ -89,7 +89,30 @@ await js(`window.__ups = 0; const upMix = upload; window.upload = async (r, f) =
 check("mixed failure shows Retry", await waitFor(`document.querySelector('.col .status.err > button')?.textContent === "Retry"`));
 await js(`document.querySelector('.col .status.err > button').click(); 1`); await sleep(1200);
 check("Retry re-sends only the file that failed for sure", await js(`window.__ups`) === 2 && await js(`window.__sends.length`) === 1, `uploads ${await js(`window.__ups`)}, text sends ${await js(`window.__sends.length`)}`);
-await js(`window.upload = upMix; window.api = apiSend; document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => e.remove()); pending.length = 0; 1`);
+await js(`window.upload = upMix; window.api = apiSend; document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => { settled(e); e.remove(); }); pending.length = 0; 1`);
+
+// 보내고 바로 다른 방으로 감 → 그 전송이 실패: 사이드바에 표시되고, 그 방으로 돌아오면 말풍선과 오류·다시 시도가 그대로 있음
+await js(`window.__reply = () => ({error: "nope"}); const apiLeave = api;
+  window.api = async (u, b) => { if (u !== "/send") return apiLeave(u, b); await new Promise(f => setTimeout(f, 600)); return window.__reply(b); }; 1`);
+const home = await js(`key(cur)`);
+await typeAndSend("left behind");
+await js(`openRoom(rooms.find(r => r.p === "k" && key(r) !== ${JSON.stringify(home)})); 1`); await sleep(1500);
+check("a send that fails after you left marks that chat in the sidebar", await js(`!!document.querySelector('#rooms .room.failed')`));
+await js(`openRoom(rooms.find(r => key(r) === ${JSON.stringify(home)})); 1`);
+check("coming back shows the failed message with its error and Retry", await waitFor(`[...document.querySelectorAll('.col > .msg.me:not(.hist)')].some(b => b.querySelector('.text')?.textContent === "left behind" && b.querySelector('.status.err > button')?.textContent === "Retry")`) && await js(`!document.querySelector('#rooms .room.failed')`));
+await js(`window.__reply = () => ({ok: true}); document.querySelector('.col .status.err > button').click(); 1`);
+check("Retry from there sends it and the bubble becomes a normal message", await waitFor(`!document.querySelector('.col .status') && !document.querySelector('.col > .msg.me:not(.hist)')`, 5000));
+await js(`window.api = apiLeave; pending.length = 0; 1`);
+
+// 첨부 둘: 하나는 확실히 실패, 하나는 보내졌을 수 있음 → 다시 시도는 실패한 것만 보내고, 보내졌을 수 있다는 경고는 그대로 남음
+await js(`window.__ups = []; const upHeld = upload; window.__fail = true;
+  window.upload = async (r, f) => { window.__ups.push(f.name); return f.name === "maybe.png" ? {error: "may", maybe_sent: true} : window.__fail ? {error: "nope"} : {name: f.name}; };
+  (async () => { const fs = [new File(["x"], "maybe.png", {type: "image/png"}), new File(["y"], "bad.png", {type: "image/png"})]; await deliver(cur, "", fs, mine("", fs)); })(); 1`);
+check("mixed attachments show Retry", await waitFor(`document.querySelector('.col .status.err > button')?.textContent === "Retry"`));
+await js(`window.__fail = false; document.querySelector('.col .status.err > button').click(); 1`);
+check("after the retry only the may-have-been-sent warning is left, with Send again", await waitFor(`document.querySelectorAll('.col .status.err .errcard').length === 1 && document.querySelector('.col .status.err > button')?.textContent === "Send again"`, 5000), JSON.stringify(await js(`window.__ups`)));
+check("the uncertain attachment was not uploaded again by Retry", JSON.stringify(await js(`window.__ups`)) === '["maybe.png","bad.png","bad.png"]', JSON.stringify(await js(`window.__ups`)));
+await js(`window.upload = upHeld; document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(b => { settled(b); b.remove(); }); pending.length = 0; 1`);
 
 // 보내기: 내 메시지가 한 번만 보임
 const text = "demo send " + Date.now();
