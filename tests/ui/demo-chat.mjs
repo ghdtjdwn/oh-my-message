@@ -48,6 +48,14 @@ const last = await js(`(() => { const ks = rooms.filter(r => r.p === "k"); ks.sl
 check("rapid switching ends on the last chat", await waitFor(`$("title").textContent === ${JSON.stringify(last)} && document.querySelectorAll('.col .msg.hist').length > 0`), last);
 check("no loading indicator left behind", await waitFor(`!document.querySelector('.busy')`, 5000));
 
+// 같은 이름 방(pick이 있음): 서버는 어느 쪽인지 몰라 pick 없이 '다시 읽어라'만 보냄 → 버리지 않고 지금 방을 다시 읽어야 함
+await js(`window.__hist = 0; const apiSame = api; window.api = (u, b) => { if (u.startsWith("/history")) window.__hist++; return apiSame(u, b); }; cur.pick = 2; 1`);
+await js(`es.onmessage({data: JSON.stringify({type: "change", p: cur.p, room: cur.room, messages: null})}); 1`);
+check("a same-name chat re-reads on a change event without pick", await waitFor(`window.__hist === 1`, 3000), String(await js(`window.__hist`)));
+await js(`es.onmessage({data: JSON.stringify({type: "change", p: cur.p, room: cur.room, pick: 1, messages: null})}); 1`); await sleep(500);
+check("and ignores a change event for the other same-name chat", await js(`window.__hist`) === 1);
+await js(`delete cur.pick; window.api = apiSame; 1`);
+
 // 보내기: 내 메시지가 한 번만 보임
 const text = "demo send " + Date.now();
 await js(`(() => { const t = $("t"); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event("input")); $("send").click(); })()`);
