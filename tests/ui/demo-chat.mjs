@@ -66,6 +66,14 @@ await js(`renderHistory(cache.get(key(cur)) || [], cur); 1`);
 check("a full redraw keeps only the failed attachment in that bubble", JSON.stringify(await js(part)) === "[1,0,true]", JSON.stringify(await js(part)));
 await js(`document.querySelectorAll('.col > .msg.me:not(.hist)').forEach(e => { settled(e); e.remove(); }); pending.length = 0; 1`);
 
+// 일부만 간 말풍선을 닫기: 보내진 첨부는 보낸 메시지로 남고, 못 보낸 것과 경고만 사라짐
+await js(`(async () => { const realUp2 = upload; window.upload = async (r, f) => f.name === "ok.png" ? {name: "ok.png"} : {error: "nope"};
+  const fs = [new File(["x"], "ok.png", {type: "image/png"}), new File(["y"], "bad.png", {type: "image/png"})];
+  await deliver(cur, "", fs, mine("", fs)); window.upload = realUp2; })()`);
+await js(`[...document.querySelectorAll('.col .status.err > button')].find(b => b.textContent === "Dismiss").click(); 1`);
+check("Dismiss on a partly sent bubble keeps what was sent as a normal message", JSON.stringify(await js(`(() => { const all = [...document.querySelectorAll('.col > .msg.me')]; const b = all[all.length - 1]; return [b.classList.contains("hist"), b.querySelectorAll('.atts > *').length, !!b.querySelector('.status'), document.querySelectorAll('.col > .msg.me:not(.hist)').length]; })()`)) === "[true,1,false,0]");
+await js(`pending.length = 0; 1`);
+
 // 다시 시도 버튼: 앞선 전송이 줄 서 있어 화면이 안 바뀔 때 두 번 눌러도 한 번만 다시 보냄
 const typeAndSend = t => js(`(() => { const e = $("t"); e.value = ${JSON.stringify("__T__")}; e.dispatchEvent(new Event("input")); $("send").click(); })()`.replace("__T__", t));
 await js(`window.__sends = []; window.__reply = () => ({error: "nope"}); const apiSend = api;

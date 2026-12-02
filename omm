@@ -541,7 +541,7 @@ def kakao_send(room, text, pick=None, discard=False):
     if err:
         return kakao_hint(err)
     log = []
-    SELF_SENT[room] = time.time() + 120  # 보내는 동안 늘어난 줄은 내 메시지(끝나면 지금 시각으로 고침)
+    SELF_SENT[room] = time.time() + 1200  # 보내는 동안(앞선 파일 전송 뒤에 줄 서는 시간 포함) 늘어난 줄은 내 메시지. 끝나면 지금 시각으로 고침
     try:
         _, err = kakao_run(room, pick, [OKC, "local-send", "-y", "--no-prefix", "--open-if-needed", "--json",
                                         *(["--discard-draft"] if discard else []), "--", room, text], stderr=log)
@@ -1598,6 +1598,7 @@ def serve(port=WEB_PORT):
         except Exception:
             with reading_lock:
                 reading.discard((p, room))
+                reading.discard((p, room, "again"))
             raise
 
     def kakao_changed(p, room):

@@ -1093,7 +1093,8 @@ async function deliver(r, text, files, st, discard = false, held = {errors: [], 
     const had = sent.photos;
     const d = await upload(r, f);
     // 인스타: 응답은 실패인데 그사이 실시간으로 이미 도착했으면(claimPending이 가져가 수가 줄었음) 보내진 것
-    const arrived = igMedia && sent.photos < had;
+    // (확실히 실패한 것은 도착했을 수 없음: 앞서 보낸 사진의 도착이 늦게 와 수가 줄어든 것일 수 있으므로 '보내졌을 수 있음'일 때만)
+    const arrived = igMedia && d.maybe_sent && sent.photos < had;
     if (d.error && !arrived) {
       if (igMedia) sent.photos = Math.max(0, sent.photos - 1);
       (d.maybe_sent ? maybeFiles : failedFiles).push(f);
@@ -1107,7 +1108,7 @@ async function deliver(r, text, files, st, discard = false, held = {errors: [], 
   if (text) {
     sent.text = text; early();
     const d = await api("/send", {p: r.p, room: r.room, pick: r.pick, text, discard_draft: discard});
-    const arrived = r.p === "i" && sent.text === "";  // 인스타: 이미 도착해 claimPending이 가져감
+    const arrived = r.p === "i" && d.maybe_sent && sent.text === "";  // 인스타: 보내졌을 수 있다는 답인데 이미 도착해 claimPending이 가져감
     if (d.error && !arrived) {
       draft = d.draft; sent.text = "";
       if (d.maybe_sent) unsureText = text; else sureText = true;
@@ -1129,12 +1130,20 @@ async function deliver(r, text, files, st, discard = false, held = {errors: [], 
   // 두 번 가지 않게). 보내졌을 수 있는 것만 남았으면 버튼 이름을 '다시 보내기'로(확인하고 누르라는 안내가 카드에 있음)
   const sure = failedFiles.length || sureText, unsure = maybeFiles.length || unsureText;
   const keep = {errors: errors.filter(e => e.unsure), files: maybeFiles, text: unsureText};
-  const forget = () => { sent.confirm = null; sent.text = ""; if (pending.includes(sent)) pending.splice(pending.indexOf(sent), 1); };
+  // 이 시도의 '도착 확인'을 접음. 실제로 보내진 첨부의 수는 남겨 둠(tidy): 그것들이 늦게 도착해도 말풍선과 겹쳐 두 번 그려지지 않게
+  const forget = () => { sent.confirm = null; sent.text = ""; if (pending.includes(sent)) tidy(sent); };
   const again = sure ? () => deliver(r, sureText ? text : "", failedFiles, st, false, keep)
     // 다시 보내기: 그사이 보내진 게 확인됐으면 보내지 않음. 아니면 앞선 시도의 확인은 접음(새 시도의 결과 표시를 가리지 않게)
     : () => { if (sent.confirmed) return; forget(); return deliver(r, unsureText, maybeFiles, st); };
   // 닫기: 이 말풍선을 치움(카톡에서 간 걸 확인했거나, 보내지 않기로 함). 경고만 남은 말풍선을 치울 방법이 '다시 보내기'뿐이면 두 번 가게 됨
-  const dismiss = () => { sent.confirmed = true; forget(); settled(bubble); bubble?.remove(); };
+  // 이미 보내진 부분(.sent-ok)이 있으면 그것은 남겨 보낸 메시지로 두고, 못 보낸 부분과 경고만 치움
+  // (보내진 부분은 도착했을 때 이 말풍선이 대신 보여 주고 있어서, 통째로 지우면 화면에서 사라짐)
+  const dismiss = () => {
+    sent.confirmed = true; forget(); settled(bubble);
+    if (!bubble?.querySelector(".sent-ok")) return bubble?.remove();
+    bubble.querySelectorAll(".atts > :not(.sent-ok), .text:not(.sent-ok)").forEach(e => e.remove());
+    st.remove(); bubble.classList.add("hist");
+  };
   st = setStatus(st, "error", errors, () => enqueue(again), sure ? "Retry" : "Send again", dismiss);
   if (unsure) setTimeout(() => { if (cur === r) refresh(r); }, 1000);  // 대화를 바로 다시 읽어 실제로 갔는지 보이게
   if (unsureText && !sure && !maybeFiles.length) {
