@@ -188,13 +188,18 @@ def kakao_open_pick(room, pick):
 STALE = "stale"  # 줄을 서는 동안 사용자가 다른 방으로 감: 읽지 않음
 
 
-def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True, pre=None, skip=None, front=None):
+def kakao_run(room, pick, cmd, timeout=90, main=True, stderr=None, restore=True, pre=None, skip=None, front=None, quiet=False):
     """카톡 명령 실행(카톡 조작 구간 안에서). 같은 이름 방이면 고른 방 창부터 맞추고,
     사용자가 카톡에서 같은 이름 창을 바꿔 열어 거절되면(보낸 것 없음) 한 번 다시 맞춰 시도.
     pre: 방 창을 맞춘 뒤 명령 전에 할 일. skip(): 참이면 아무것도 하지 않고 (None, STALE)."""
     busy = KakaoBusy(main=main, restore=restore, front=front)
     with busy:
         if skip and skip():
+            return None, STALE
+        # quiet(새로 고침 등 사용자가 누르지 않은 읽기): 같은 이름 방의 창을 다시 골라야 하는데 사용자가 카톡에 있으면 하지 않음.
+        # 다시 고르기는 그 이름의 창을 모두 닫고 이쪽 방을 엶 → 사용자가 카톡에서 방금 연 같은 이름 창이 사라지고 다른 방이
+        # 그 자리에 뜸(엉뚱한 방에 치게 됨). 잠금을 잡은 뒤의 맨 앞 앱으로 판단하므로, 이 앱의 조작 때문에 카톡이 잠깐 앞에 온 것은 아님
+        if quiet and pick and DUP_OPEN.get(room) != pick and busy.front == KAKAO_APP:
             return None, STALE
         for attempt in (1, 2):
             err = kakao_open_pick(room, pick)
@@ -587,7 +592,7 @@ SELF_SENT = {}  # 방 → 이 앱이 그 방에 보낸 때. 직후의 '줄 수 �
 SELF_CHANGE = {}  # 방 → 이 앱이 그 창의 줄 수를 바꾼 때(창을 새로 엶·위로 올려 더 불러옴). 직후의 '줄 수 바뀜' 신호는 새 메시지가 아님
 
 
-def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None, front=None):
+def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None, front=None, quiet=False):
     """(메시지 목록, err). 창이 닫힌 방은 열면서 읽음 처리됨. pick: 같은 이름 방 중 위에서부터 몇 번째.
     main=False: 이미 열린 창만 읽을 때 메인 창 확인(0.15초)을 건너뜀.
     older: 카톡은 창에 불러온 대화(처음 50여 줄)만 읽히므로, 읽기 전에 그 창을 위로 올려 이전 대화를 더 불러오게 함.
@@ -602,7 +607,7 @@ def kakao_history(room, n=15, pick=None, main=True, older=False, skip=None, fron
         SELF_CHANGE[room] = t0 + 120  # 올리는 동안(줄을 서는 시간 포함) 오는 '줄 수 바뀜' 신호도 무시. 끝나면 아래에서 지금으로 고침
     try:
         data, err = kakao_run(room, pick, [OKC, "ax-read", "-n", str(n), "--open-if-needed", "--json", "--", room], main=main,
-                              restore="opened", pre=pre if older else None, skip=skip, front=front)
+                              restore="opened", pre=pre if older else None, skip=skip, front=front, quiet=quiet)
     finally:
         if older or WINDOWS["opened"] >= t0:
             SELF_CHANGE[room] = time.time()
@@ -1188,11 +1193,11 @@ def set_focus(room, defer=False):
     return FOCUS["gen"]
 
 
-def close_others_soon(only_opened=False, retry=True):
+def close_others_soon(only_opened=False, retry=10):
     threading.Thread(target=guarded, args=("close chat windows", kakao_close_others, only_opened, retry), daemon=True).start()
 
 
-def kakao_close_others(only_opened=False, retry=True):
+def kakao_close_others(only_opened=False, retry=10):
     """보고 있는 카톡 방 창만 남기고 다른 채팅창을 닫음(방을 옮기거나 홈·인스타로 갈 때).
     닫을 때 보는 방을 다시 확인해, 빠르게 옮겨 다녀도 마지막에 고른 방 창은 남김.
     only_opened: 이 앱이 열어 둔 방(FOCUS["opened"])만 닫음. 앱을 떠날 때 씀: 사용자가 카톡에서 방금 연 창(알림을 눌러 연 방 등)은 닫지 않음."""
@@ -1203,9 +1208,9 @@ def kakao_close_others(only_opened=False, retry=True):
         keep = FOCUS["room"]
         if only_opened and (busy.front or "").startswith(APP_PREFIX):
             # '떠남' 신호 뒤에도 이 앱이 앞에 있음: 방을 여는 동안 카톡이 잠깐 앞에 와서 생긴 신호(떠난 게 아님)이거나,
-            # Spotlight·Raycast 같은 창으로 떠나는 중(곧 다른 앱이 앞에 옴. 그때는 신호가 다시 오지 않음) → 2초 뒤 한 번만 다시 확인
-            if retry:
-                t = threading.Timer(2.0, close_others_soon, args=(True, False))
+            # Spotlight·Raycast 같은 창으로 떠나는 중(곧 다른 앱이 앞에 옴. 그때는 신호가 다시 오지 않음) → 0.3초마다 3초 동안 다시 확인
+            if retry > 0:
+                t = threading.Timer(0.3, close_others_soon, args=(True, retry - 1))
                 t.daemon = True
                 t.start()
             return
@@ -1735,11 +1740,7 @@ def serve(port=WEB_PORT):
                     # 새로 고침: 화면이 잠겨 있으면 카톡 창을 열 수 없어 실패하므로 건너뜀(돌아오면 화면이 바로 다시 읽음).
                     # 보조 확인(15초마다)은 사용자가 카톡을 직접 쓰는 중에도 건너뜀(창이 다시 열리거나 숨겨지지 않게)
                     front = front_app()
-                    # 같은 이름 방: 사용자가 카톡에서 그 이름의 다른 방을 열면 고른 방 기억이 지워지는데(DUP_OPEN), 그 상태로 읽으면
-                    # 같은 이름 창을 모두 닫고 이쪽 방을 다시 엶 → 사용자가 방금 연 창이 사라지고 다른 방이 그 자리에 뜸(엉뚱한 방에 치게 됨).
-                    # 사용자가 카톡에 있는 동안엔 건너뛰고, 이 앱으로 돌아오면 화면이 다시 읽음
-                    repick = bool(pick) and DUP_OPEN.get(room) != pick
-                    if front == LOCKED_APP or (front == KAKAO_APP and (q.get("poll") or repick)):
+                    if front == LOCKED_APP or (front == KAKAO_APP and q.get("poll")):
                         return self.reply({"skipped": True})
                 if q.get("p") == "k":
                     prev = history_mem.get(hkey)
@@ -1751,7 +1752,8 @@ def serve(port=WEB_PORT):
                         # 이어 붙임(20개를 다 읽는 것보다 3배쯤 빠름). 안 이어지면 kakao_recent가 n개를 읽음
                         msgs, err = kakao_recent(room, prev, n, skip=left, front=front)
                     else:
-                        msgs, err = kakao_history(room, n, pick, older=bool(q.get("older")), skip=left, front=front)
+                        msgs, err = kakao_history(room, n, pick, older=bool(q.get("older")), skip=left, front=front,
+                                                  quiet=not q.get("focus") and not q.get("older"))
                     if FOCUS["dirty"] and FOCUS["room"] == room:
                         FOCUS["dirty"] = False
                         close_others_soon()  # 방을 옮김: 새 방을 먼저 읽고 나서 다른 창을 닫음(닫기가 읽기 앞에 줄 서면 0.1~0.3초 늦어짐)
@@ -2179,6 +2181,17 @@ def selftest():
             ran.append(cmd), (None, "sent the message but target-window verification became ambiguous: chat name 'X' matches 2 open windows exactly"
                               " / The send may have happened. Look at the chat in KakaoTalk before retrying; never retry blindly."))[1])
         assert kakao_run("X", 1, ["send"])[1].startswith("sent the message") and len(ran) == 1
+        # 같은 이름 방을 다시 골라야 하는 조용한 읽기: 사용자가 카톡에 있으면 하지 않음(창을 닫고 다시 열지 않음)
+        Quiet.front, picked = KAKAO_APP, []
+        globals().update(kakao_open_pick=lambda room, pick: picked.append(pick))
+        DUP_OPEN.pop("X", None)
+        assert kakao_run("X", 1, ["read"], quiet=True) == (None, STALE) and not picked and len(ran) == 1
+        DUP_OPEN["X"] = 1  # 이미 그 방 창을 골라 둠: 다시 고를 필요가 없으므로 읽음
+        kakao_run("X", 1, ["read"], quiet=True)
+        assert len(ran) == 2
+        DUP_OPEN.pop("X", None)
+        Quiet.front = None
+        globals().update(kakao_open_pick=lambda room, pick: None)
         globals().update(run_json=lambda cmd, **k: (ran.append(cmd), (None, "chat name 'X' matches 2 chats in the list"))[1])
         del ran[:]
         kakao_run("X", 1, ["send"])
@@ -2288,7 +2301,7 @@ def selftest():
     try:
         os.environ.pop("OMM_DEMO", None)
         globals().update(kakao_windows=lambda *a: calls.append(a), setting=lambda name, default=False: keep_setting[0],
-                         close_others_soon=lambda only_opened=False, retry=True: kakao_close_others(only_opened, retry), KakaoBusy=NoBusy, AXWATCH=Path(__file__))
+                         close_others_soon=lambda only_opened=False, retry=10: kakao_close_others(only_opened, retry), KakaoBusy=NoBusy, AXWATCH=Path(__file__))
         FOCUS.update(room=False, gen=0, opened=set())
         g1 = set_focus("A")
         g2 = set_focus("B")
@@ -2313,7 +2326,7 @@ def selftest():
         finally:
             globals()["run_json"] = real_rj
         NoBusy.front = "dev.ohmymessage.app"  # '떠남' 신호가 왔지만 이 앱이 여전히 앞: 닫지 않음(방을 여는 동안 카톡이 잠깐 앞에 온 것)
-        kakao_close_others(only_opened=True, retry=False)
+        kakao_close_others(only_opened=True, retry=0)
         assert not calls and FOCUS["opened"] == {"A", "B", "C"}
         NoBusy.front = "com.apple.Safari"
         kakao_close_others(only_opened=True)

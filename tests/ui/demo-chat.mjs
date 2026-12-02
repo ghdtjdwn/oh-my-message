@@ -162,6 +162,13 @@ await sleep(1500);
 check("coming back right after a skipped poll reads the chat once", JSON.stringify(await js(`window.__h`)) === '["poll","read"]', JSON.stringify(await js(`window.__h`)));
 await js(`window.dispatchEvent(new Event("focus")); 1`); await sleep(600);
 check("and not again within two seconds of a real read", (await js(`window.__h.length`)) === 2);
+// 보조 확인이 오가는 도중에 돌아옴: 그 확인이 건너뛰어져도, 끝난 뒤 한 번 더 읽음
+await sleep(2200);
+await js(`window.__h = []; window.__skip = true;
+  window.api = async (u, b) => { if (u.startsWith("/history") && !b) { const poll = u.includes("poll=1"); window.__h.push(poll ? "poll" : "read"); if (poll) { await new Promise(f => setTimeout(f, 300)); return {skipped: true}; } } return apiBack(u, b); };
+  refresh(cur, true); setTimeout(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); }, 60); 1`);
+await sleep(1500);
+check("coming back while a poll is in flight reads once after it", JSON.stringify(await js(`window.__h`)) === '["poll","read"]', JSON.stringify(await js(`window.__h`)));
 await js(`window.api = apiBack; 1`);
 
 // 홈으로: 대화 영역이 비고 새로 고침 줄도 사라짐
