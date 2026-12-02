@@ -154,6 +154,16 @@ const lost = JSON.parse(await js(`(async () => { const realFetch = window.fetch;
   window.fetch = realFetch; return JSON.stringify([a, b, c]); })()`));
 check("a lost connection gives readable messages", lost[0].error.startsWith("Lost the connection to oh-my-message") && !lost[0].maybe_sent && lost[1].error.startsWith("Lost the connection while sending") && lost[1].maybe_sent === true && lost[2].maybe_sent === true && !lost.some(x => /TypeError/.test(x.error)));
 
+// 건너뛴 보조 확인 직후 앱으로 돌아옴: '방금 읽음'으로 치지 않고 바로 다시 읽음. 실제로 읽은 직후에는 두 번 읽지 않음
+await js(`window.__h = []; const apiBack = api; window.__skip = true;
+  window.api = async (u, b) => { if (u.startsWith("/history") && !b) { window.__h.push(u.includes("poll=1") ? "poll" : "read"); if (window.__skip) return {skipped: true}; } return apiBack(u, b); }; 1`);
+await js(`refresh(cur, true).then(() => { window.__skip = false; window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); }); 1`);
+await sleep(1500);
+check("coming back right after a skipped poll reads the chat once", JSON.stringify(await js(`window.__h`)) === '["poll","read"]', JSON.stringify(await js(`window.__h`)));
+await js(`window.dispatchEvent(new Event("focus")); 1`); await sleep(600);
+check("and not again within two seconds of a real read", (await js(`window.__h.length`)) === 2);
+await js(`window.api = apiBack; 1`);
+
 // 홈으로: 대화 영역이 비고 새로 고침 줄도 사라짐
 await js(`goHome(); 1`);
 check("home hides the refresh row", await js(`!document.querySelector('.reload-row')`));
