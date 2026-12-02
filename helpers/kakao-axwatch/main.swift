@@ -131,7 +131,7 @@ case "has":  // 제목이 정확히 같은 카톡 창이 열려 있으면 종료
 case "close":
     let title = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ""
     let open = { windows().filter { str($0, kAXTitleAttribute) == title } }
-    if CommandLine.arguments.contains("--unless-focused"), kakaoActive(),
+    if CommandLine.arguments.count > 3, CommandLine.arguments[3] == "--unless-focused", kakaoActive(),
        let focused = element(app, kAXFocusedWindowAttribute), str(focused, kAXTitleAttribute) == title {
         print("kept"); exit(0)
     }
