@@ -541,8 +541,12 @@ def kakao_send(room, text, pick=None, discard=False):
     if err:
         return kakao_hint(err)
     log = []
-    _, err = kakao_run(room, pick, [OKC, "local-send", "-y", "--no-prefix", "--open-if-needed", "--json",
-                                    *(["--discard-draft"] if discard else []), "--", room, text], stderr=log)
+    SELF_SENT[room] = time.time() + 120  # 보내는 동안 늘어난 줄은 내 메시지(끝나면 지금 시각으로 고침)
+    try:
+        _, err = kakao_run(room, pick, [OKC, "local-send", "-y", "--no-prefix", "--open-if-needed", "--json",
+                                        *(["--discard-draft"] if discard else []), "--", room, text], stderr=log)
+    finally:
+        SELF_SENT[room] = time.time()
     if not err:
         save_last("k", room)
     if discard:  # openkakao가 지우기 전에 stderr에 찍어 준 글(JSON 문자열)을 돌려줘 잃지 않게 함
@@ -565,6 +569,7 @@ def hhmm(iso):
         return str(iso)
 
 
+SELF_SENT = {}  # 방 → 이 앱이 그 방에 보낸 때. 직후의 '줄 수 바뀜'은 내 메시지이므로, 다른 방을 보고 있어도 안 읽음 표시를 붙이지 않음
 SELF_CHANGE = {}  # 방 → 이 앱이 그 창의 줄 수를 바꾼 때(창을 새로 엶·위로 올려 더 불러옴). 직후의 '줄 수 바뀜' 신호는 새 메시지가 아님
 
 
@@ -1607,7 +1612,7 @@ def serve(port=WEB_PORT):
         if FOCUS["room"] not in (False, room):
             # 보고 있지 않은 방(창을 열어 두는 설정, 또는 사용자가 카톡에서 연 창): 읽으면 보는 방의 읽기·보내기가 그 뒤에 줄을 섬.
             # 읽지 않고 사이드바에 새 메시지 표시만(사용자가 카톡에서 직접 보고 있으면 표시하지 않음)
-            if front != KAKAO_APP:
+            if front != KAKAO_APP and time.time() - SELF_SENT.get(room, 0) > 1.0:
                 publish_event({"type": "change", "p": p, "room": room, "messages": None, "unseen": True})
             return
         threading.Thread(target=read_and_push, args=(p, room), daemon=True).start()

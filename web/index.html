@@ -492,7 +492,7 @@ const KO = {
   "What can I help with?": "오늘은 무엇을 도와드릴까요?", "What's new": "새로운 기능", "Share": "공유",
   // 대화
   "Reconnecting…": "다시 연결하는 중…", "No sessions match": "일치하는 세션이 없습니다", "Sessions you start will show up here": "시작한 세션이 여기에 표시됩니다",
-  "No response.": "응답이 없습니다.", "Sending…": "보내는 중…", "Retry": "다시 시도", "Send again": "다시 보내기", "Reading…": "읽는 중…", "Refresh this chat": "이 대화 새로 고침", "Loading earlier messages…": "이전 대화 불러오는 중…", "Syncing…": "동기화 중…", "Catching up…": "따라잡는 중…", "Checking for new messages…": "새 메시지 확인 중…", "Details": "자세히", "Couldn't update this chat": "이 대화를 새로 고치지 못했습니다", "Couldn't send": "보내지 못했습니다", "Move it here and send": "여기로 옮기고 보내기",
+  "No response.": "응답이 없습니다.", "Sending…": "보내는 중…", "Retry": "다시 시도", "Send again": "다시 보내기", "Dismiss": "닫기", "Reading…": "읽는 중…", "Refresh this chat": "이 대화 새로 고침", "Loading earlier messages…": "이전 대화 불러오는 중…", "Syncing…": "동기화 중…", "Catching up…": "따라잡는 중…", "Checking for new messages…": "새 메시지 확인 중…", "Details": "자세히", "Couldn't update this chat": "이 대화를 새로 고치지 못했습니다", "Couldn't send": "보내지 못했습니다", "Move it here and send": "여기로 옮기고 보내기",
   "KakaoTalk's input box for this chat already has unsent text, so nothing was sent.": "카카오톡의 이 방 입력창에 보내지 않은 글이 있어 보내지 않았습니다.",
   "KakaoTalk didn't take the message, so nothing was sent. Try again.": "카카오톡이 메시지를 받지 않아 보내지 않았습니다. 다시 시도하세요.", "Remove": "삭제", "Files": "파일",
   "🖼  Photo": "🖼  사진", "🎬  Video": "🎬  동영상", "🎞  Reel": "🎞  릴스", "🖼  Post": "🖼  게시물", "◎  Story": "◎  스토리",
@@ -732,7 +732,7 @@ async function api(path, body) {
   // 읽기는 서버가 멈춰도 영영 걸려 있지 않게 3분에 끊음. 보내기는 끊지 않음(서버는 뒤늦게 보내는데 실패로 보여 두 번 보내게 됨)
   if (!body && AbortSignal.timeout) opt.signal = AbortSignal.timeout(180000);
   try { return await checked(await fetch(path, opt)); }
-  catch (e) { return e.name === "TimeoutError" ? {error: "No response.", timeout: true} : {error: String(e)}; }
+  catch (e) { return e.name === "TimeoutError" ? {error: "No response.", timeout: true} : {error: String(e), maybe_sent: path === "/send"}; }  // 보내는 중 끊김: 보내졌을 수 있음
 }
 // 서버 토큰이 바뀌었으면(403) 화면을 새로 받아 옴
 async function checked(res) {
@@ -742,7 +742,7 @@ async function checked(res) {
 async function upload(r, f) {
   const q = "?p=" + r.p + "&room=" + encodeURIComponent(r.room) + pq(r) + "&name=" + encodeURIComponent(f.name || "image.png");
   try { return await checked(await fetch("/upload" + q, {method: "POST", headers: {"X-Token": TOKEN}, body: f})); }
-  catch (e) { return {error: String(e)}; }
+  catch (e) { return {error: String(e), maybe_sent: true}; }  // 올리는 중 끊김: 보내졌을 수 있음
 }
 
 /* ---------- 첨부 미리보기 ---------- */
@@ -896,10 +896,6 @@ function renderHistory(msgs, r, keep = false) {  // keep: 스크롤 위치 그�
   lastFrom = null;
   msgs.forEach(m => { const b = historyItem(m, r); b.classList.add("hist"); b.style.animation = "none"; c.insertBefore(b, after); });
   shown = msgs.map(sig);
-  // '보내졌을 수 있음' 경고가 붙은 내 글이 다시 읽은 기록에 새로 보이면(=보내졌음) 경고 말풍선을 치움(기록 쪽이 보여 줌).
-  // 경고를 띄울 때 보이던 같은 글의 수(base)보다 늘었을 때만: 전에 보낸 같은 글("ㅇㅋ")과 헷갈리지 않게
-  pending = pending.filter(p => !p.done || Date.now() - p.done < 120000);
-  for (const p of pending) if (p.confirm && p.text && p.room === key(r) && mineCount(shown, p.text) > p.base) { p.text = ""; p.confirm(true); }
   seenIds = new Set(msgs.map(m => m.id).filter(Boolean));
   if (!keep) toBottom();
 }
@@ -1068,7 +1064,7 @@ function once(st, b, run) {
   b.onclick = () => { if (used) return; used = true; st.querySelectorAll(":scope > button").forEach(x => x.remove()); run(); };
   return b;
 }
-function setStatus(st, state, msg, retry, label = "Retry") {
+function setStatus(st, state, msg, retry, label = "Retry", dismiss = null) {
   if (!st) return;
   st.className = "status" + (state === "error" ? " err" : "");
   st.replaceChildren();
@@ -1076,12 +1072,12 @@ function setStatus(st, state, msg, retry, label = "Retry") {
   if (state === "error") {
     msg.forEach(e => st.append(errCard(e.msg, {label: e.label})));
     if (retry) st.append(once(st, el("button", "errcard-retry", label), retry));
+    if (dismiss) st.append(once(st, el("button", "", "Dismiss"), dismiss));
   }
   return st;
 }
 // 보낸 순서대로 하나씩. 하나가 예외로 끝나도 줄이 막히지 않게 함(막히면 그 뒤 전송·다시 시도가 조용히 안 나감)
 const enqueue = fn => { queue = queue.then(fn).catch(e => console.error(e)); };
-const mineCount = (sigs, text) => sigs.filter(x => x === "1||" + text + "|").length;  // 내가 보낸 같은 글이 몇 개 보이는지
 
 // 한 말풍선의 보내기. held: 지난 시도에서 '보내졌을 수 있음'으로 남은 것(이번에는 다시 보내지 않고 경고만 그대로 둠)
 async function deliver(r, text, files, st, discard = false, held = {errors: [], files: [], text: ""}) {
@@ -1133,15 +1129,19 @@ async function deliver(r, text, files, st, discard = false, held = {errors: [], 
   // 두 번 가지 않게). 보내졌을 수 있는 것만 남았으면 버튼 이름을 '다시 보내기'로(확인하고 누르라는 안내가 카드에 있음)
   const sure = failedFiles.length || sureText, unsure = maybeFiles.length || unsureText;
   const keep = {errors: errors.filter(e => e.unsure), files: maybeFiles, text: unsureText};
+  const forget = () => { sent.confirm = null; sent.text = ""; if (pending.includes(sent)) pending.splice(pending.indexOf(sent), 1); };
   const again = sure ? () => deliver(r, sureText ? text : "", failedFiles, st, false, keep)
-    : () => sent.confirmed ? null : deliver(r, unsureText, maybeFiles, st);  // 그사이 보내진 게 확인됐으면 다시 보내지 않음
-  st = setStatus(st, "error", errors, () => enqueue(again), sure ? "Retry" : "Send again");
+    // 다시 보내기: 그사이 보내진 게 확인됐으면 보내지 않음. 아니면 앞선 시도의 확인은 접음(새 시도의 결과 표시를 가리지 않게)
+    : () => { if (sent.confirmed) return; forget(); return deliver(r, unsureText, maybeFiles, st); };
+  // 닫기: 이 말풍선을 치움(카톡에서 간 걸 확인했거나, 보내지 않기로 함). 경고만 남은 말풍선을 치울 방법이 '다시 보내기'뿐이면 두 번 가게 됨
+  const dismiss = () => { sent.confirmed = true; forget(); settled(bubble); bubble?.remove(); };
+  st = setStatus(st, "error", errors, () => enqueue(again), sure ? "Retry" : "Send again", dismiss);
   if (unsure) setTimeout(() => { if (cur === r) refresh(r); }, 1000);  // 대화를 바로 다시 읽어 실제로 갔는지 보이게
   if (unsureText && !sure && !maybeFiles.length) {
-    // 다시 읽은 대화에 그 글이 새로 보이면(=보내졌음) 경고를 지우고 보낸 메시지로 둠. base: 지금 보이는 같은 글의 수
+    // 그 글이 대화에 새로 도착하면(=보내졌음. claimPending이 알아봄) 경고를 지우고 보낸 메시지로 둠.
+    // 통째로 다시 그린 기록에서 같은 글을 찾아 판단하지는 않음(전에 보낸 같은 글과 구분할 수 없음): 그때는 사용자가 닫기로 치움
     sent.text = unsureText; early();
-    sent.base = cur === r ? mineCount(shown, unsureText) : Infinity;
-    sent.confirm = drop => { sent.confirmed = true; settled(bubble); if (drop) bubble?.remove(); else { st.remove(); bubble?.classList.add("hist"); } };
+    sent.confirm = () => { sent.confirmed = true; settled(bubble); st.remove(); bubble?.classList.add("hist"); };
   }
   if (draft && !failedFiles.length) {  // 카톡 입력창에 남은 글: 지우고 보내기(지운 글은 이쪽 입력창으로 옮김)
     st.append(" ", once(st, el("button", "", "Move it here and send"), () => enqueue(() => deliver(r, text, [], st, true, keep))));
