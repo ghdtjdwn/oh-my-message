@@ -411,7 +411,7 @@ def kakao_send_file(room, path, pick=None):
         break
     if not err:
         save_last("k", room)
-    return kakao_hint(err)
+    return send_hint(err)
 
 
 SETTINGS_FILE = DATA / "settings.json"
@@ -517,6 +517,20 @@ def ig_send_file(thread, path, title=None):
 
 
 DRAFT_ERR = "KakaoTalk's input box for this chat already has unsent text, so nothing was sent."
+SEND_UNKNOWN = "KakaoTalk reported a problem while sending. Check the chat in KakaoTalk before sending it again, so it isn't sent twice."
+
+
+def send_hint(err):
+    """보내기 오류 안내. 시간 초과와, 무엇이 잘못됐는지 모르는 오류는 이미 보내졌을 수 있으므로 '다시 시도'로 안내하지 않음
+    (보낸 것이 없다고 아는 오류는 kakao_hint가 저마다의 안내로 바꿈)."""
+    if err and "timed out after" in err:
+        return MAYBE_SENT
+    return kakao_hint(err, SEND_UNKNOWN)
+
+
+def maybe_sent(err):
+    """이 보내기 오류가 '보내졌을 수 있음'인지: 화면이 다시 보내기에 넣지 않고 대화를 다시 읽어 확인하게 함."""
+    return bool(err) and (err in (MAYBE_SENT, IG_MAYBE_SENT) or err.startswith(SEND_UNKNOWN))
 
 
 def kakao_send(room, text, pick=None, discard=False):
@@ -531,8 +545,8 @@ def kakao_send(room, text, pick=None, discard=False):
         save_last("k", room)
     if discard:  # openkakao가 지우기 전에 stderr에 찍어 준 글(JSON 문자열)을 돌려줘 잃지 않게 함
         m = re.search(r"--discard-draft: clearing this draft from '.*?': (\".*\")\s*$", "".join(log), re.M)
-        return kakao_hint(err), json.loads(m.group(1)) if m else None
-    return kakao_hint(err)
+        return send_hint(err), json.loads(m.group(1)) if m else None
+    return send_hint(err)
 
 
 def ig_send(thread, text, title=None):
@@ -679,6 +693,7 @@ def ig_node():
 
 
 IG_TIMEOUT = "Instagram did not answer in time."
+IG_DROPPED = "Instagram disconnected while this was in progress. Reconnecting…"  # 요청은 이미 넘어간 뒤(아직 못 넘긴 경우는 다른 문구)
 IG_MAYBE_SENT = "Instagram didn't confirm the message in time. It may have been sent: check the chat before sending it again."
 
 
@@ -778,7 +793,7 @@ class Instagram:
             self.proc = None
             pend, self.pending = self.pending, {}  # 바꿔치기: 지우는 사이 등록된 요청이 신호 없이 사라지지 않게
             for slot in pend.values():
-                slot["res"] = {"error": "Instagram disconnected. Reconnecting…"}
+                slot["res"] = {"error": IG_DROPPED}
                 slot["done"].set()
             guarded("instagram inbox", self.on_inbox)  # 끊김을 사이드바에 알림
         return "login" if self.expired() else None
@@ -845,7 +860,7 @@ class Instagram:
         _, err = self.call("send", thread=thread, text=text)
         if not err:
             save_last("i", thread, self.title(thread))
-        if err == IG_TIMEOUT:  # 답이 늦을 뿐 보내졌을 수 있음: 그냥 '다시 시도'하면 두 번 감
+        if err in (IG_TIMEOUT, IG_DROPPED):  # 답을 못 받았을 뿐 보내졌을 수 있음: 그냥 '다시 시도'하면 두 번 감
             return IG_MAYBE_SENT
         return err
 
@@ -1036,8 +1051,11 @@ def show(p, name):
 
 
 def allow(room):
-    r = subprocess.run([OKC, "init", "--yes", "--skill", "none", "--allow-chat", room],
-                       capture_output=True, text=True)
+    try:
+        r = subprocess.run([OKC, "init", "--yes", "--skill", "none", "--allow-chat", room],
+                           capture_output=True, text=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return f"openkakao-cli init: {type(e).__name__}"
     if r.returncode != 0:
         lines = (r.stderr or r.stdout).strip().splitlines()
         return lines[-1] if lines else f"exit {r.returncode}"
@@ -1345,7 +1363,7 @@ class KakaoNotifier:
 
     def run(self):
         while True:
-            self.work_once()
+            guarded("kakao notifications", self.work_once)
 
 
 def ig_account():
@@ -1767,7 +1785,7 @@ def serve(port=WEB_PORT):
             if err:  # 보내기 실패만 web.log에 남김(내용·방 이름 없이)
                 why = err.split("\n")[0].replace(room, "<room>") if room else err.split("\n")[0]  # 안내 문장만(원문·방 이름 없이)
                 print(f"{datetime.now():%m-%d %H:%M:%S} send failed p={p} {time.time() - t0:.1f}s: {why}", flush=True)
-            self.reply({"error": err, "draft": err == DRAFT_ERR, "maybe_sent": err in (MAYBE_SENT, IG_MAYBE_SENT), "discarded": draft}
+            self.reply({"error": err, "draft": err == DRAFT_ERR, "maybe_sent": maybe_sent(err), "discarded": draft}
                        if err else {"ok": True, "discarded": draft})
 
         def upload(self, q, n):
@@ -1794,7 +1812,7 @@ def serve(port=WEB_PORT):
                 err = kakao_send_file(room, dest, pick) if p == "k" else ig_send_file(room, dest)
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
-            self.reply({"error": err} if err else {"ok": True, "name": dest.name})
+            self.reply({"error": err, "maybe_sent": maybe_sent(err)} if err else {"ok": True, "name": dest.name})
 
         def events(self):
             q = queue.Queue()
@@ -2080,6 +2098,10 @@ def selftest():
     for why in ("the composer changed after 전송 was pressed", "Return delivery failed after commit began", "the photo may have been sent but x",
                 "sent the message but target-window verification became ambiguous: chat name 'X' matches 2 open windows exactly"):
         assert kakao_hint(why + " / The send may have happened. Look at the chat in KakaoTalk before retrying; never retry blindly.") == MAYBE_SENT
+    assert send_hint("Command '['x']' timed out after 90 seconds") == MAYBE_SENT and maybe_sent(MAYBE_SENT)
+    assert send_hint("weird new error").startswith(SEND_UNKNOWN) and maybe_sent(send_hint("weird new error"))
+    assert send_hint("the exact target's composer already holds a 3-character draft") == DRAFT_ERR and not maybe_sent(DRAFT_ERR)
+    assert not maybe_sent(send_hint("neither 전송 nor Return sent the message")) and not maybe_sent(None)
     # 보냈을 수도 있는 오류는 같은 이름 방이어도 다시 실행하지 않음(두 번 보내지 않게)
     real_k = {k: globals()[k] for k in ("run_json", "KakaoBusy", "kakao_open_pick")}
     ran = []

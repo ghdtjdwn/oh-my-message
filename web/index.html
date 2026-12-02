@@ -491,7 +491,7 @@ const KO = {
   "What can I help with?": "오늘은 무엇을 도와드릴까요?", "What's new": "새로운 기능", "Share": "공유",
   // 대화
   "Reconnecting…": "다시 연결하는 중…", "No sessions match": "일치하는 세션이 없습니다", "Sessions you start will show up here": "시작한 세션이 여기에 표시됩니다",
-  "No response.": "응답이 없습니다.", "Sending…": "보내는 중…", "Retry": "다시 시도", "Reading…": "읽는 중…", "Refresh this chat": "이 대화 새로 고침", "Loading earlier messages…": "이전 대화 불러오는 중…", "Syncing…": "동기화 중…", "Catching up…": "따라잡는 중…", "Checking for new messages…": "새 메시지 확인 중…", "Details": "자세히", "Couldn't update this chat": "이 대화를 새로 고치지 못했습니다", "Couldn't send": "보내지 못했습니다", "Move it here and send": "여기로 옮기고 보내기",
+  "No response.": "응답이 없습니다.", "Sending…": "보내는 중…", "Retry": "다시 시도", "Send again": "다시 보내기", "Reading…": "읽는 중…", "Refresh this chat": "이 대화 새로 고침", "Loading earlier messages…": "이전 대화 불러오는 중…", "Syncing…": "동기화 중…", "Catching up…": "따라잡는 중…", "Checking for new messages…": "새 메시지 확인 중…", "Details": "자세히", "Couldn't update this chat": "이 대화를 새로 고치지 못했습니다", "Couldn't send": "보내지 못했습니다", "Move it here and send": "여기로 옮기고 보내기",
   "KakaoTalk's input box for this chat already has unsent text, so nothing was sent.": "카카오톡의 이 방 입력창에 보내지 않은 글이 있어 보내지 않았습니다.",
   "KakaoTalk didn't take the message, so nothing was sent. Try again.": "카카오톡이 메시지를 받지 않아 보내지 않았습니다. 다시 시도하세요.", "Remove": "삭제", "Files": "파일",
   "🖼  Photo": "🖼  사진", "🎬  Video": "🎬  동영상", "🎞  Reel": "🎞  릴스", "🖼  Post": "🖼  게시물", "◎  Story": "◎  스토리",
@@ -541,6 +541,8 @@ const KO = {
   "Enter your username and password.": "사용자 이름과 비밀번호를 입력하세요.", "Files up to 300 MB can be sent.": "300MB까지 보낼 수 있습니다.",
   "The upload was interrupted.": "업로드가 중단됐습니다.", "Instagram disconnected. Reconnecting…": "인스타그램 연결이 끊겼습니다. 다시 연결하는 중…",
   "Instagram did not answer in time.": "인스타그램이 제때 응답하지 않았습니다.",
+  "KakaoTalk reported a problem while sending. Check the chat in KakaoTalk before sending it again, so it isn't sent twice.": "보내는 중에 카카오톡에서 문제가 생겼습니다. 두 번 보내지 않도록 카카오톡에서 대화를 먼저 확인한 뒤 다시 보내세요.",
+  "Instagram disconnected while this was in progress. Reconnecting…": "처리하는 도중에 인스타그램 연결이 끊겼습니다. 다시 연결하는 중…",
   "Instagram didn't confirm the message in time. It may have been sent: check the chat before sending it again.": "인스타그램이 제때 확인해 주지 않았습니다. 보내졌을 수 있으니, 다시 보내기 전에 대화를 먼저 확인하세요.", "Instagram DMs accept photos and videos only.": "인스타그램 DM에는 사진과 동영상만 보낼 수 있습니다.",
   "KakaoTalk's main window is minimized. Click KakaoTalk in the Dock to bring it back, then try again.": "카카오톡 메인 창이 최소화돼 있습니다. Dock에서 카카오톡을 눌러 되돌린 뒤 다시 시도하세요.",
   "Accessibility permission is missing. Open Settings (top right) → Connections → Accessibility.": "손쉬운 사용 권한이 없습니다. 설정(오른쪽 위) → 연결 → 손쉬운 사용을 여세요.",
@@ -893,6 +895,8 @@ function renderHistory(msgs, r, keep = false) {  // keep: 스크롤 위치 그�
   lastFrom = null;
   msgs.forEach(m => { const b = historyItem(m, r); b.classList.add("hist"); b.style.animation = "none"; c.insertBefore(b, after); });
   shown = msgs.map(sig);
+  // '보내졌을 수 있음' 경고가 붙은 내 글이 다시 읽은 기록에 있으면(=보내졌음) 경고 말풍선을 치움(기록 쪽이 보여 줌)
+  for (const p of pending) if (p.confirm && p.text && p.room === key(r) && msgs.some(m => m.me && m.msg === p.text)) { p.text = ""; p.confirm(true); }
   seenIds = new Set(msgs.map(m => m.id).filter(Boolean));
   if (!keep) toBottom();
 }
@@ -904,7 +908,7 @@ function claimPending(m) {
     if (p.room !== key(cur)) continue;
     if (m.file && p.files.includes(m.file)) { p.files.splice(p.files.indexOf(m.file), 1); return tidy(p); }
     if ((m.msg === "[사진]" || m.msg === "[photo]" || m.msg === "[video]") && p.photos > 0) { p.photos--; return tidy(p); }
-    if (!m.file && p.text && m.msg === p.text) { p.text = ""; return tidy(p); }
+    if (!m.file && p.text && m.msg === p.text) { p.text = ""; p.confirm?.(); return tidy(p); }
   }
   return false;
 }
@@ -1044,18 +1048,27 @@ function mine(text, files) {
   return st;
 }
 
-function setStatus(st, state, msg, retry) {
+// 누르면 그 상태 칸의 버튼을 모두 치움: 앞선 전송이 줄 서 있어 화면이 안 바뀔 때 또 눌러 같은 메시지가 두 번 가지 않게
+function once(st, b, run) {
+  let used = false;
+  b.onclick = () => { if (used) return; used = true; st.querySelectorAll(":scope > button").forEach(x => x.remove()); run(); };
+  return b;
+}
+function setStatus(st, state, msg, retry, label = "Retry") {
   if (!st) return;
   st.className = "status" + (state === "error" ? " err" : "");
   st.replaceChildren();
   if (state === "sending") st.replaceWith(st = Object.assign(spinner("Sending…"), {}));
-  if (state === "error") { msg.forEach(e => st.append(errCard(e.msg, {label: e.label}))); if (retry) { const b = el("button", "errcard-retry", "Retry"); b.onclick = retry; st.append(b); } }
+  if (state === "error") {
+    msg.forEach(e => st.append(errCard(e.msg, {label: e.label})));
+    if (retry) st.append(once(st, el("button", "errcard-retry", label), retry));
+  }
   return st;
 }
 
 async function deliver(r, text, files, st, discard = false) {
   st = setStatus(st, "sending");
-  const failedFiles = [], errors = [], sent = {room: key(r), text: "", files: [], photos: 0};
+  const failedFiles = [], maybeFiles = [], errors = [], sent = {room: key(r), text: "", files: [], photos: 0};  // maybe: 보내졌을 수 있음
   // 인스타는 실시간 이벤트가 보내기 응답보다 먼저 와서, 보내기 전에 '보낸 것'으로 올려 두어야 한 번만 보임
   // (카톡은 서버가 보내기가 끝난 뒤에 읽으므로 응답 뒤에 올려도 됨. 파일 이름이 'a (2).png'로 바뀔 수 있어 그때 올림)
   const early = () => { if (!pending.includes(sent)) pending.push(sent); };
@@ -1063,7 +1076,10 @@ async function deliver(r, text, files, st, discard = false) {
     const igMedia = r.p === "i";  // 인스타는 사진·동영상만 보냄
     if (igMedia) { sent.photos++; early(); }
     const d = await upload(r, f);
-    if (d.error) { if (igMedia) sent.photos = Math.max(0, sent.photos - 1); failedFiles.push(f); errors.push({label: f.name || "file", msg: d.error}); continue; }
+    if (d.error) {
+      if (igMedia) sent.photos = Math.max(0, sent.photos - 1);
+      (d.maybe_sent ? maybeFiles : failedFiles).push(f); errors.push({label: f.name || "file", msg: d.error}); continue;
+    }
     if (igMedia) continue;
     if (IMG.test(f.name || "image.png") && !/\.hei[cf]$/i.test(f.name || "")) sent.photos++; else sent.files.push(d.name || f.name);
   }
@@ -1085,14 +1101,22 @@ async function deliver(r, text, files, st, discard = false) {
   }
   // 일부만 실패: 보내진 첨부·글에 표시해 두었다가, 대화를 통째로 다시 그릴 때 이 말풍선에서 뺌(기록에 든 것과 두 번 보이지 않게)
   const bubble = st.parentNode, left = bubble ? [...bubble.querySelectorAll(".atts > :not(.sent-ok)")] : [];
-  files.forEach((f, i) => { if (!failedFiles.includes(f)) left[i]?.classList.add("sent-ok"); });
+  files.forEach((f, i) => { if (!failedFiles.includes(f) && !maybeFiles.includes(f)) left[i]?.classList.add("sent-ok"); });
   if (text && !textFailed) bubble?.querySelector(".text")?.classList.add("sent-ok");
-  st = setStatus(st, "error", errors, () => { queue = queue.then(() => deliver(r, textFailed ? text : "", failedFiles, st)); });
-  if (maybe) setTimeout(() => { if (cur === r) refresh(r); }, 1000);  // 보내졌을 수 있음: 대화를 바로 다시 읽어 실제로 갔는지 보이게
+  // 다시 시도는 확실히 안 간 것만. '보내졌을 수 있는' 것은 거기에 넣지 않음(카톡에서 간 걸 확인하고 나머지만 다시 보내려다 두 번 가지 않게).
+  // 보내졌을 수 있는 것만 남았으면 버튼 이름을 '다시 보내기'로(확인하고 누르라는 안내가 카드에 있음)
+  const sureText = textFailed && !maybe, sure = failedFiles.length || sureText, unsure = maybeFiles.length || (textFailed && maybe);
+  const again = sure ? () => deliver(r, sureText ? text : "", failedFiles, st)
+    : unsure ? () => deliver(r, textFailed ? text : "", maybeFiles, st) : null;
+  st = setStatus(st, "error", errors, again && (() => { queue = queue.then(again); }), sure ? "Retry" : "Send again");
+  if (unsure) setTimeout(() => { if (cur === r) refresh(r); }, 1000);  // 대화를 바로 다시 읽어 실제로 갔는지 보이게
+  if (textFailed && maybe && !failedFiles.length && !maybeFiles.length) {
+    // 다시 읽은 대화에 그 글이 있으면(=보내졌음) 경고를 지우고 보낸 메시지로 둠
+    sent.text = text; early();
+    sent.confirm = drop => { if (drop) bubble?.remove(); else { st.remove(); bubble?.classList.add("hist"); } };
+  }
   if (draft && !failedFiles.length) {  // 카톡 입력창에 남은 글: 지우고 보내기(지운 글은 이쪽 입력창으로 옮김)
-    const b = el("button", "", "Move it here and send");
-    b.onclick = () => { queue = queue.then(() => deliver(r, text, [], st, true)); };
-    st.append(" ", b);
+    st.append(" ", once(st, el("button", "", "Move it here and send"), () => { queue = queue.then(() => deliver(r, text, [], st, true)); }));
   }
 }
 
