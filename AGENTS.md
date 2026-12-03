@@ -16,7 +16,7 @@
 | `helpers/igd.mjs` | 인스타 상주 도우미: 로그인한 InstagramClient로 받은편지함·읽기·보내기(JSON 한 줄)와 실시간 새 메시지 |
 | `helpers/iglogin.mjs` | 인스타 로그인: 단계 사이에 클라이언트를 유지해 인증 앱·SMS·백업·이메일 보안·보안 확인 코드를 이어 받고, 성공하면 실제 호출로 세션 검증 |
 | `helpers/igmedia.mjs` | 인스타 DM 사진·동영상 전송(실험 기능, 기본 꺼짐) |
-| `patches/openkakao-cli/` | openkakao-cli v1.19.4에 거는 패치: 영어 카톡 UI, 카톡 26.5 전송 버튼, 파일 이름 읽기, 영어 검색 버튼, 메뉴 없이 Return으로 방 열기, `ax-chats --limit`, Return도 안 먹으면 보낸 척하지 않고 글을 거둬들임, 단톡방 @멘션 목록이 첫 Return을 먹으면 한 번 더 Return |
+| `patches/openkakao-cli/` | openkakao-cli v1.19.4에 거는 패치: 영어 카톡 UI, 카톡 26.5 전송 버튼, 파일 이름 읽기, 영어 검색 버튼, 메뉴 없이 Return으로 방 열기, `ax-chats --limit`, Return도 안 먹으면 보낸 척하지 않고 글을 거둬들임, 단톡방 @멘션 목록이 첫 Return을 먹으면(입력창이 멘션 표시 U+FFFC로 바뀜) 한 번 더 Return |
 | `scripts/get.sh` | 한 줄 설치·업데이트(`curl … \| sh`): Command Line Tools 없으면 묻고 설치 → `~/.oh-my-message`에 clone/pull → `install.sh` |
 | `scripts/install.sh` | 설치·업데이트: 바뀌는 것·자동 동작 안내 후 동의, 엔진 받기(없으면 Rust 빌드), 인스타그램은 묻고 설치(Homebrew·`brew trust`), 앱 빌드. 이미 설치돼 있으면 짧게 "업데이트할까요?" 후 실행 중인 앱·서버 재시작. 화면 문구는 Mac 언어(한/영) |
 | `scripts/engine-name.sh`, `.github/workflows/engine.yml` | 패치한 openkakao-cli를 Actions가 universal로 빌드해 릴리스 `engine`에 올림(이름 = `patches/openkakao-cli/TAG` + 패치 해시). 패치를 바꾸면 main 머지 후 자동 빌드 |

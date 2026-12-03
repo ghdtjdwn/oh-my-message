@@ -1,0 +1,296 @@
+From db4ffdb00db44c4a1fd363e24f6097b5a23e71e8 Mon Sep 17 00:00:00 2001
+From: ghdtjdwn <86274319+ghdtjdwn@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 11:23:16 +0900
+Subject: [PATCH] local-send: recognize a completed @mention as the unsent
+ message
+
+Picking a name in KakaoTalk's mention list turns the trailing @name into
+one U+FFFC token plus a space, so the second Return was never sent and
+the send ended as uncertain with the mention left in the composer.
+---
+ src/ax_send.rs | 129 +++++++++++++++++++++++++++++++++++--------------
+ 1 file changed, 94 insertions(+), 35 deletions(-)
+
+diff --git a/src/ax_send.rs b/src/ax_send.rs
+index e6e595a..c11b30f 100644
+--- a/src/ax_send.rs
++++ b/src/ax_send.rs
+@@ -63,7 +63,9 @@ pub struct AxMessage {
+ fn pick_file_name<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+     texts.into_iter().map(str::trim).find_map(|text| {
+         let lower = text.to_lowercase();
+-        let meta = ["size", "용량", "valid", "유효", "expir", "만료"].iter().any(|m| lower.starts_with(m));
++        let meta = ["size", "용량", "valid", "유효", "expir", "만료"]
++            .iter()
++            .any(|m| lower.starts_with(m));
+         let (stem, ext) = text.rsplit_once('.')?;
+         let ext_ok = (1..=6).contains(&ext.len())
+             && ext.chars().all(|c| c.is_ascii_alphanumeric())
+@@ -266,6 +268,25 @@ pub(crate) fn same_text(bubble: &str, text: &str) -> bool {
+ #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+ const FOLDED_BUBBLE_MIN_UTF16: usize = 400;
+ 
++/// Whether KakaoTalk's composer still holds `message`, unsent. Picking a name
++/// in a group chat's @mention list turns the trailing `@name` into one
++/// U+FFFC mention token plus a space (`@권철중` reads back as `"\u{FFFC} "`,
++/// measured 2026-12-03). Newlines and trailing whitespace are normalized.
++#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
++pub(crate) fn composer_holds(value: &str, message: &str) -> bool {
++    let normalize = |text: &str| {
++        text.replace("\r\n", "\n")
++            .replace('\r', "\n")
++            .trim_end()
++            .to_string()
++    };
++    let (value, message) = (normalize(value), normalize(message));
++    value == message
++        || message.rfind('@').is_some_and(|at| {
++            at + 1 < message.len() && value == format!("{}\u{FFFC}", &message[..at])
++        })
++}
++
+ /// Whether a bubble shows `sent`: the whole text, or KakaoTalk's folded
+ /// preview of it. Trailing whitespace is ignored: a completed @mention ends
+ /// in a space KakaoTalk added (`@name ` for `@name`, measured 2026-12-01).
+@@ -1754,10 +1775,19 @@ mod policy_tests {
+ 
+     #[test]
+     fn file_name_is_the_text_with_an_extension() {
+-        assert_eq!(pick_file_name(["3 KB", "보고서 최종.pdf"]), Some("보고서 최종.pdf".into()));
+-        assert_eq!(pick_file_name(["Size: 30.0MB", "Valid until: 2026.12.27", "a.zip"]), Some("a.zip".into()));
++        assert_eq!(
++            pick_file_name(["3 KB", "보고서 최종.pdf"]),
++            Some("보고서 최종.pdf".into())
++        );
++        assert_eq!(
++            pick_file_name(["Size: 30.0MB", "Valid until: 2026.12.27", "a.zip"]),
++            Some("a.zip".into())
++        );
+         assert_eq!(pick_file_name(["용량: 3.5MB", "2026.12.27"]), None);
+-        assert_eq!(pick_file_name(["image (2).png"]), Some("image (2).png".into()));
++        assert_eq!(
++            pick_file_name(["image (2).png"]),
++            Some("image (2).png".into())
++        );
+     }
+ 
+     #[test]
+@@ -1768,7 +1798,10 @@ mod policy_tests {
+             is_default: false,
+             is_cancel,
+         };
+-        assert_eq!(pick_preview_send_button(&[sheet("Cancel", true), sheet("", false)]), Some(1));
++        assert_eq!(
++            pick_preview_send_button(&[sheet("Cancel", true), sheet("", false)]),
++            Some(1)
++        );
+         // Two untitled candidates: refuse to guess.
+         assert_eq!(
+             pick_preview_send_button(&[sheet("Cancel", true), sheet("", false), sheet("", false)]),
+@@ -1776,7 +1809,11 @@ mod policy_tests {
+         );
+         // The open panel itself never qualifies.
+         assert_eq!(
+-            pick_preview_send_button(&[sheet("Cancel", true), sheet("", false), sheet("Open", false)]),
++            pick_preview_send_button(&[
++                sheet("Cancel", true),
++                sheet("", false),
++                sheet("Open", false)
++            ]),
+             None
+         );
+     }
+@@ -2312,6 +2349,11 @@ mod match_tests {
+         // A completed @mention gains a trailing space.
+         assert!(bubble_shows("@권철중 ", "@권철중"));
+         assert!(!bubble_shows("@권철중 안녕", "@권철중"));
++        assert!(composer_holds("\u{FFFC} ", "@권철중"));
++        assert!(composer_holds("안녕 \u{FFFC} ", "안녕 @권철중"));
++        assert!(composer_holds("@권철중", "@권철중"));
++        assert!(!composer_holds("\u{FFFC} ", "@"));
++        assert!(!composer_holds("", "@권철중"));
+         assert!(!bubble_shows(
+             &folded,
+             &folded[..folded.len() - '…'.len_utf8()]
+@@ -2526,6 +2568,7 @@ mod match_tests {
+ #[cfg(target_os = "macos")]
+ mod imp {
+ 
++    use super::composer_holds;
+     use std::collections::HashSet;
+     use std::io::Read;
+     use std::process::{Child, Command, Stdio};
+@@ -4321,7 +4364,8 @@ end run
+         }
+     }
+ 
+-    const OPEN_CHAT_MENU_TITLES: &[&str] = &["채팅방 열기", "Enter chatroom", "Open chat", "Open Chat"];
++    const OPEN_CHAT_MENU_TITLES: &[&str] =
++        &["채팅방 열기", "Enter chatroom", "Open chat", "Open Chat"];
+     const MENU_WAIT: Duration = Duration::from_secs(2);
+ 
+     fn menu_items(menu: &AXUIElement) -> Vec<(AXUIElement, Option<String>)> {
+@@ -4565,9 +4609,9 @@ end run
+             .and_then(|value| value.downcast::<CFArray<*const std::ffi::c_void>>())
+             .is_some_and(|rows| {
+                 rows.len() == 1
+-                    && rows
+-                        .get(0)
+-                        .is_some_and(|selected| unsafe { CFEqual(*selected, row.as_CFTypeRef()) != 0 })
++                    && rows.get(0).is_some_and(|selected| unsafe {
++                        CFEqual(*selected, row.as_CFTypeRef()) != 0
++                    })
+             });
+         if !selected_exactly_once {
+             return false;
+@@ -4578,9 +4622,10 @@ end run
+         let _ = table.set_attribute(&focused_attr, CFBoolean::true_value().as_CFType());
+         let deadline = Instant::now() + COMPOSER_VERIFY_TIMEOUT;
+         loop {
+-            let focused = attr_as_element(app, "AXFocusedUIElement").is_some_and(|element| unsafe {
+-                CFEqual(element.as_CFTypeRef(), table.as_CFTypeRef()) != 0
+-            });
++            let focused =
++                attr_as_element(app, "AXFocusedUIElement").is_some_and(|element| unsafe {
++                    CFEqual(element.as_CFTypeRef(), table.as_CFTypeRef()) != 0
++                });
+             if focused {
+                 break;
+             }
+@@ -5168,7 +5213,12 @@ end run
+         let mut send_buttons: Vec<_> = buttons
+             .iter()
+             .copied()
+-            .filter(|button| button.title.as_deref().is_some_and(|t| SEND_BUTTON_TITLES.contains(&t)))
++            .filter(|button| {
++                button
++                    .title
++                    .as_deref()
++                    .is_some_and(|t| SEND_BUTTON_TITLES.contains(&t))
++            })
+             .collect();
+         if send_buttons.is_empty() {
+             send_buttons.extend(unlabeled_send_button(&buttons));
+@@ -5194,9 +5244,11 @@ end run
+     fn unlabeled_send_button<'a>(buttons: &[&'a AxNode]) -> Option<&'a AxNode> {
+         let blank = |s: &Option<String>| s.as_deref().is_none_or(|v| v.trim().is_empty());
+         let middle = |b: &AxNode| Some(b.position_y? + b.height.unwrap_or(0.0) / 2.0);
+-        let attach = buttons
+-            .iter()
+-            .find(|b| b.help.as_deref().is_some_and(|h| h.trim_end().ends_with("⌘O")))?;
++        let attach = buttons.iter().find(|b| {
++            b.help
++                .as_deref()
++                .is_some_and(|h| h.trim_end().ends_with("⌘O"))
++        })?;
+         let (attach_x, attach_y) = (attach.position_x?, middle(attach)?);
+         let mut found = buttons.iter().copied().filter(|b| {
+             blank(&b.title)
+@@ -5349,7 +5401,10 @@ end run
+             let spans: Vec<(f64, f64)> = nodes
+                 .into_iter()
+                 .filter(|n| clock.as_ref().is_none_or(|c| !same_element(c, &n.element)))
+-                .filter(|n| !labeled(n.description.as_deref(), SHARE_LABELS) && !labeled(n.description.as_deref(), PROFILE_LABELS))
++                .filter(|n| {
++                    !labeled(n.description.as_deref(), SHARE_LABELS)
++                        && !labeled(n.description.as_deref(), PROFILE_LABELS)
++                })
+                 .filter_map(|n| Some((n.position_x?, n.position_x? + n.width?)))
+                 .collect();
+             let left = spans.iter().map(|s| s.0).fold(f64::INFINITY, f64::min);
+@@ -6228,7 +6283,9 @@ end run
+                     d.ends_with(" view") || d.ends_with("보기")
+                 })
+             })
+-            .ok_or_else(|| anyhow!("the open panel is not in list view and shows no view-mode button"))?;
++            .ok_or_else(|| {
++                anyhow!("the open panel is not in list view and shows no view-mode button")
++            })?;
+         view_button
+             .element
+             .perform_action(&CFString::new(kAXPressAction))
+@@ -6250,11 +6307,16 @@ end run
+             if crate::util::debug_enabled() && !items.is_empty() {
+                 eprintln!(
+                     "[ax] open panel view menu: {:?}",
+-                    items.iter().map(|(_, title)| title.clone()).collect::<Vec<_>>()
++                    items
++                        .iter()
++                        .map(|(_, title)| title.clone())
++                        .collect::<Vec<_>>()
+                 );
+             }
+             if let Some((item, _)) = items.into_iter().find(|(_, title)| {
+-                title.as_deref().is_some_and(|t| LIST_VIEW_ITEMS.contains(&t.trim()))
++                title
++                    .as_deref()
++                    .is_some_and(|t| LIST_VIEW_ITEMS.contains(&t.trim()))
+             }) {
+                 break item;
+             }
+@@ -7059,10 +7121,8 @@ end run
+         // (newlines normalized) is ours; while KakaoTalk is in the background it
+         // receives no keystrokes, so anything in the composer is ours too.
+         let clear_own_insertion = || {
+-            let normalize =
+-                |text: &str| text.replace("\r\n", "\n").replace('\r', "\n").trim_end().to_string();
+             let ours = attr_as_string(field, "AXValue").is_some_and(|value| {
+-                normalize(&value) == normalize(message)
++                composer_holds(&value, message)
+                     || (!value.is_empty() && attr_as_bool(app, "AXFrontmost") != Some(true))
+             });
+             if ours {
+@@ -7129,10 +7189,10 @@ end run
+             post_key_to_pid(pid, RETURN_KEYCODE, false)?;
+             let still_ours = || {
+                 attr_as_string(field, "AXValue")
+-                    .is_some_and(|value| value.trim_end() == message.trim_end())
++                    .is_some_and(|value| composer_holds(&value, message))
+             };
+             // In a group chat an @name opens KakaoTalk's mention list, which takes
+-            // this Return (it completes the mention, adding a space) and sends
++            // this Return (it turns @name into a mention token) and sends
+             // nothing. One more Return sends. It cannot duplicate: a sent message
+             // would have cleared the composer.
+             if !composer_cleared_within(field, PRESS_COMMIT_WAIT)
+@@ -7193,9 +7253,10 @@ end run
+         let _ = field.set_attribute(&focused_attr, CFBoolean::true_value().as_CFType());
+         let deadline = Instant::now() + COMPOSER_VERIFY_TIMEOUT;
+         loop {
+-            let focused = attr_as_element(app, "AXFocusedUIElement").is_some_and(|element| unsafe {
+-                CFEqual(element.as_CFTypeRef(), field.as_CFTypeRef()) != 0
+-            });
++            let focused =
++                attr_as_element(app, "AXFocusedUIElement").is_some_and(|element| unsafe {
++                    CFEqual(element.as_CFTypeRef(), field.as_CFTypeRef()) != 0
++                });
+             if focused {
+                 return Ok(());
+             }
+@@ -10424,9 +10485,8 @@ pub use imp::{
+     diagnose, edit_via_ax, export_via_ax, friend_via_ax, launch_kakaotalk_in_background,
+     leave_chat_via_ax, login_via_ax, mark_read_via_ax, open_friend_chat_via_ax,
+     other_space_lookup_available, react_via_ax, read_via_ax, rename_chat_via_ax, reply_via_ax,
+-    scrape_chat_list, scrape_chat_list_top, search_friends, send_attachment_via_ax, send_via_ax_classified,
+-    BubbleAction,
+-    ChatListRow,
++    scrape_chat_list, scrape_chat_list_top, search_friends, send_attachment_via_ax,
++    send_via_ax_classified, BubbleAction, ChatListRow,
+ };
+ 
+ #[cfg(not(target_os = "macos"))]
+@@ -10642,9 +10702,8 @@ pub use stub::{
+     diagnose, edit_via_ax, export_via_ax, friend_via_ax, launch_kakaotalk_in_background,
+     leave_chat_via_ax, login_via_ax, mark_read_via_ax, open_friend_chat_via_ax,
+     other_space_lookup_available, react_via_ax, read_via_ax, rename_chat_via_ax, reply_via_ax,
+-    scrape_chat_list, scrape_chat_list_top, search_friends, send_attachment_via_ax, send_via_ax_classified,
+-    BubbleAction,
+-    ChatListRow,
++    scrape_chat_list, scrape_chat_list_top, search_friends, send_attachment_via_ax,
++    send_via_ax_classified, BubbleAction, ChatListRow,
+ };
+ 
+ /// Turn a classified outcome into the caller-facing result. `Uncertain` must
+-- 
+2.54.0
+
