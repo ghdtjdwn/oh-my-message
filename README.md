@@ -40,17 +40,18 @@ curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts
 
 1~3분 뒤 앱이 저절로 열립니다. 그다음은 앱 안내를 따라가면 됩니다.
 
-- **"Xcode Command Line Tools가 필요합니다"가 나오면:** Apple의 무료 개발 도구입니다. 함께 뜬 설치 창에서 **설치**를 누르고, 끝나면(5~10분) 같은 명령을 한 번 더 붙여 넣으세요.
+- **필요한 도구는 알아서 설치합니다.** Apple의 무료 개발 도구(Xcode Command Line Tools)가 없으면 설치하느라 5~10분 더 걸리고, Mac 암호를 한 번 묻습니다. 암호는 화면에 보이지 않으니 입력하고 <kbd>Return</kbd>을 누르세요.
+- **인스타그램을 쓸지 묻습니다.** 인스타그램 DM에는 [Homebrew](https://brew.sh)가 필요합니다. 없으면 설치할지 물어봅니다(`y`면 약 5분). 카카오톡만 쓰면 <kbd>Return</kbd>으로 건너뛰세요.
 - **"확인되지 않은 개발자" 경고는 나오지 않습니다.** 앱을 받아 오는 대신 내 Mac에서 직접 만들기 때문입니다. 이 프로젝트는 Apple 공증을 받지 않았습니다.
 - 앱은 `~/.oh-my-message` 폴더에서 실행됩니다. 이 폴더는 지우지 마세요.
 
 <details>
 <summary>설치 명령이 무엇을 하는지 / 직접 설치하기</summary>
 
-[`scripts/get.sh`](scripts/get.sh)는 이 저장소를 `~/.oh-my-message`에 받고 [`scripts/install.sh`](scripts/install.sh)를 실행합니다. 설치 스크립트가 하는 일은 다음과 같습니다.
+[`scripts/get.sh`](scripts/get.sh)는 Xcode Command Line Tools가 없으면 설치하고, 이 저장소를 `~/.oh-my-message`에 받고 [`scripts/install.sh`](scripts/install.sh)를 실행합니다. 설치 스크립트가 하는 일은 다음과 같습니다.
 
 1. 카카오톡 엔진(패치한 [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli))을 `~/.local/bin`에 넣습니다. 이 저장소의 패치로 GitHub Actions가 미리 빌드한 파일([engine 릴리스](https://github.com/ghdtjdwn/oh-my-message/releases/tag/engine))을 받습니다. 직접 빌드하려면 `OMM_BUILD_ENGINE=1`을 붙이세요(Rust 필요).
-2. [Homebrew](https://brew.sh)가 있으면 인스타그램용 instagram-cli를 설치합니다. 없으면 건너뛰고, 카카오톡은 그대로 됩니다.
+2. 인스타그램용 instagram-cli를 [Homebrew](https://brew.sh)로 설치합니다. Homebrew가 없으면 설치할지 묻고(`OMM_INSTAGRAM=1`이면 묻지 않고 설치), 건너뛰어도 카카오톡은 그대로 됩니다.
 3. 작은 macOS 앱 두 개(화면 앱, 권한을 맡는 에이전트)를 Swift로 빌드해 `~/Applications`와 `~/Library/Application Support/oh-my-message`에 넣고, 앱을 엽니다.
 
 원하는 폴더에 직접 받아 설치해도 됩니다.
@@ -114,8 +115,8 @@ cd oh-my-message
 
 - macOS 13 이상 (Apple 실리콘, Intel 모두)
 - 로그인한 [Mac용 카카오톡](https://apps.apple.com/app/id869223134). 영어 UI와 한국어 UI 모두 됩니다.
-- Xcode Command Line Tools (설치 명령이 없으면 설치 창을 띄워 줍니다)
-- 인스타그램을 쓰려면: [Homebrew](https://brew.sh)와 인스타그램 계정 (선택)
+- Xcode Command Line Tools (없으면 설치 명령이 설치합니다)
+- 인스타그램을 쓰려면: [Homebrew](https://brew.sh)(없으면 설치 명령이 물어보고 설치합니다)와 인스타그램 계정 (선택)
 
 돈이 드는 것은 없습니다.
 
