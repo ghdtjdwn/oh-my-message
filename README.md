@@ -15,6 +15,14 @@ Claude Code · Claude · ChatGPT 세 가지 디자인 · 영어/한국어</p>
 >
 > 회사 규정과 각 서비스 약관을 지키세요. 사용에 따른 책임은 사용자에게 있습니다.
 
+**설치:** 카카오톡에 로그인한 Mac에서 터미널을 열고 한 줄 붙여 넣기. 무료이고, 바꿀 내용을 먼저 보여 준 뒤 물어보고 설치합니다.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
+```
+
+macOS 13 이상 · 자세한 안내는 [설치](#1-설치-명령-한-줄) · [English](README.en.md)
+
 ## 왜 만들었나요
 
 회사에서 카톡이나 DM 하나 확인하려고 메신저 창을 열면, 노란 말풍선이 화면 가득 뜹니다. 누가 지나가면 괜히 창을 내리게 되죠. 반대로 Claude나 ChatGPT 창은 하루 종일 띄워 둬도 아무도 신경 쓰지 않습니다.

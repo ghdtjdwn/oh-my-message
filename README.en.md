@@ -15,6 +15,14 @@ Three looks: Claude Code · Claude · ChatGPT · English and Korean</p>
 >
 > Follow your company's rules and the services' terms. You use it at your own risk.
 
+**Install:** on a Mac signed in to KakaoTalk, open Terminal and paste one line. It's free, shows what it will change, and asks before installing.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
+```
+
+macOS 13 or later · details under [Install](#1-install-one-command) · [한국어](README.md)
+
 ## Why
 
 Checking one KakaoTalk message at work means opening a bright yellow messenger window, and you end up hiding it whenever someone walks by. A Claude or ChatGPT window, on the other hand, can stay open all day and nobody looks twice.
