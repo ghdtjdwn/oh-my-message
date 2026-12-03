@@ -1,0 +1,64 @@
+# 깨끗한 Mac 설치 시험: GitHub의 Mac에서 Homebrew와 Xcode·Command Line Tools를 지운 뒤
+# scripts/get.sh가 Command Line Tools와 Homebrew(인스타그램용)를 스스로 설치하고 끝까지 가는지 본다.
+# 카카오톡 앱은 없으므로 연결·권한은 시험하지 않는다.
+name: install-test
+on:
+  pull_request:
+    paths: [scripts/get.sh, scripts/install.sh, .github/workflows/install-test.yml]
+  workflow_dispatch:
+jobs:
+  clean-mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Clone this branch where get.sh puts it
+        run: |
+          BRANCH="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          git clone -q -b "$BRANCH" "https://github.com/$GITHUB_REPOSITORY.git" "$HOME/.oh-my-message"
+      - name: Remove Homebrew, Xcode and Command Line Tools
+        run: |
+          NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)" >/dev/null
+          sudo rm -rf /opt/homebrew /usr/local/Homebrew /usr/local/bin/brew
+          sudo rm -rf /Library/Developer/CommandLineTools
+          sudo mkdir -p /tmp/xcodes && sudo mv /Applications/Xcode*.app /tmp/xcodes/
+          sudo xcode-select --reset || true
+          if xcode-select -p && xcrun --find swiftc; then echo "developer tools still there"; exit 1; fi
+          if command -v brew; then echo "brew still there"; exit 1; fi
+          echo "clean: no Homebrew, no developer tools"
+      - name: Install with the one-line installer
+        env:
+          OMM_INSTAGRAM: "1"
+          OMM_YES: "1"
+          OMM_NO_OPEN: "1"
+        run: |
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          time sh "$HOME/.oh-my-message/scripts/get.sh"
+      - name: Check
+        run: |
+          PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          xcode-select -p
+          openkakao-cli --version
+          command -v python3 && python3 --version
+          omm selftest
+          instagram-cli --version
+          test -x "$HOME/Applications/oh-my-message.app/Contents/MacOS/oh-my-message"
+          test -x "$HOME/Library/Application Support/oh-my-message/oh-my-message Agent.app/Contents/MacOS/oh-my-message Agent"
+
+  # 사용자의 python3가 무엇이든 서버가 돌아야 함: macOS 기본(3.9), python.org(/usr/local/bin), Homebrew
+  selftest:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        py: [/usr/bin/python3, /usr/local/bin/python3, /opt/homebrew/bin/python3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: selftest
+        run: |
+          ${{ matrix.py }} --version
+          time ${{ matrix.py }} omm selftest
+      - name: Where the demo server hangs
+        if: failure()
+        run: |
+          D=$(mktemp -d)
+          OMM_DEMO=1 OMM_DATA=$D ${{ matrix.py }} -c "import faulthandler, sys, runpy; faulthandler.dump_traceback_later(20, exit=True); sys.argv = ['omm', 'demo', '8799']; runpy.run_path('omm', run_name='__main__')" || true

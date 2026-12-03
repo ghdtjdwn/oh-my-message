@@ -15,6 +15,14 @@ Three looks: Claude Code · Claude · ChatGPT · English and Korean</p>
 >
 > Follow your company's rules and the services' terms. You use it at your own risk.
 
+**Install:** on a Mac signed in to KakaoTalk, open Terminal and paste one line. It's free, shows what it will change, and asks before installing.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
+```
+
+macOS 13 or later · details under [Install](#1-install-one-command) · [한국어](README.md)
+
 ## Why
 
 Checking one KakaoTalk message at work means opening a bright yellow messenger window, and you end up hiding it whenever someone walks by. A Claude or ChatGPT window, on the other hand, can stay open all day and nobody looks twice.
@@ -40,26 +48,60 @@ curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts
 
 The app opens by itself in 1 to 3 minutes. From there, follow the walkthrough in the app.
 
-- **If it says Xcode Command Line Tools are needed:** these are Apple's free developer tools. Click **Install** in the window that opens, wait for it to finish (5 to 10 minutes), then paste the same command again.
+- **It asks, then installs what it needs.** If Apple's free developer tools (Xcode Command Line Tools) are missing, it installs them first. That adds 5 to 10 minutes and asks for your Mac password once. The password doesn't show as you type: type it and press <kbd>Return</kbd>.
+- **It asks about Instagram.** Instagram DMs need [Homebrew](https://brew.sh). If it's missing, the installer asks whether to install it (`y`, about 5 minutes). Press <kbd>Return</kbd> to skip if you only use KakaoTalk.
 - **You won't see an "unidentified developer" warning.** The app is built on your Mac instead of downloaded. This project is not notarized by Apple.
 - The app runs from the `~/.oh-my-message` folder. Don't delete it.
 
+#### Before you install
+
+The install command shows what it will change and **asks first**. Answer `n` to stop at any point.
+
+**What it asks before doing**
+
+| When | What |
+|---|---|
+| Apple's developer tools are missing | Installs the Xcode Command Line Tools (free) from Apple. 5 to 10 minutes, needs your Mac password. |
+| Starting the install | Adds what's listed under "What gets added to this Mac". |
+| Homebrew is missing | Asks whether to install [Homebrew](https://brew.sh) for Instagram. Skips by default. |
+
+**What gets added to this Mac** (uninstall: `~/.oh-my-message/scripts/uninstall.sh`)
+
+| What | Where |
+|---|---|
+| This repository (the app runs from it) | `~/.oh-my-message` |
+| KakaoTalk engine: a patched [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli), downloaded as the [file](https://github.com/ghdtjdwn/oh-my-message/releases/tag/engine) GitHub Actions built from this repository's patches | `~/.local/bin/openkakao-cli` |
+| The `omm` command | `~/.local/bin/omm` |
+| The app | `~/Applications/oh-my-message.app` |
+| The agent (background app that holds the permissions) | `~/Library/Application Support/oh-my-message/` |
+| Settings and caches (no messages) | `~/.cache/oh-my-message/` |
+| If you chose Instagram: instagram-cli | Homebrew |
+
+**What happens by itself while you use it**
+
+| What | Good to know |
+|---|---|
+| Opening the app starts the agent, which runs a server only this Mac can reach (`127.0.0.1:8765`). | It keeps running after you close the app and stops when you log out or restart. It doesn't start at login. To stop it: `pkill -f "oh-my-message Agent"`. |
+| KakaoTalk windows are kept off screen, and chats are read and sent through Accessibility. | Go to KakaoTalk and its windows come back; come back here and they hide again. You can turn this off in Settings. |
+| KakaoTalk **chat windows are closed**, except the chat you're viewing. | The main KakaoTalk window stays. |
+| Opening a chat marks it as **read** in KakaoTalk and Instagram too. | The same as opening it in the real app. |
+| It reads the macOS Notification Center history to know which chat got a new message. | That's why it needs Full Disk Access. |
+| Messages are never written to disk and go nowhere but KakaoTalk and Instagram. | Only the chat list and notification chat numbers are kept in `~/.cache/oh-my-message`. |
+
+The install doesn't touch permissions. You turn on Accessibility and Full Disk Access yourself when the app first opens.
+
 <details>
-<summary>What the command does / installing by hand</summary>
+<summary>Installing by hand</summary>
 
-[`scripts/get.sh`](scripts/get.sh) downloads this repository to `~/.oh-my-message` and runs [`scripts/install.sh`](scripts/install.sh), which:
-
-1. Puts the KakaoTalk engine (a patched [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli)) in `~/.local/bin`. It downloads the copy that GitHub Actions built from this repository's patches (the [engine release](https://github.com/ghdtjdwn/oh-my-message/releases/tag/engine)). Add `OMM_BUILD_ENGINE=1` to build it yourself (needs Rust).
-2. Installs instagram-cli for Instagram if [Homebrew](https://brew.sh) is there. Without Homebrew it skips this step, and KakaoTalk still works.
-3. Builds two small macOS apps with Swift (the window app, and the agent that holds the permissions), puts them in `~/Applications` and `~/Library/Application Support/oh-my-message`, and opens the app.
-
-You can also download it to a folder of your choice:
+You can download it to any folder. The install script shows the same summary and asks first.
 
 ```sh
 git clone https://github.com/ghdtjdwn/oh-my-message.git
 cd oh-my-message
 ./scripts/install.sh
 ```
+
+Environment variables: `OMM_BUILD_ENGINE=1` (build the engine with Rust instead of downloading it), `OMM_INSTAGRAM=1` (install Homebrew without asking if it's missing), `OMM_SKIP_INSTAGRAM=1` (skip Instagram), `OMM_YES=1` (don't ask).
 </details>
 
 ### 2. First launch: a one-minute walkthrough
@@ -114,8 +156,8 @@ The button at the top right opens Settings:
 
 - macOS 13 or later (Apple silicon or Intel)
 - [KakaoTalk for Mac](https://apps.apple.com/app/id869223134), signed in. English or Korean UI both work.
-- Xcode Command Line Tools (the install command opens the installer if they're missing)
-- For Instagram: [Homebrew](https://brew.sh) and an Instagram account (optional)
+- Xcode Command Line Tools (the install command installs them if they're missing)
+- For Instagram: [Homebrew](https://brew.sh) (the install command offers to install it) and an Instagram account (optional)
 
 Nothing costs money.
 
@@ -201,12 +243,18 @@ Please keep chat contents, chat names, phone numbers and other personal data out
 curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
 ```
 
-Once in a while an update changes the agent. The install then prints `built agent`, and you need to turn the permissions on again (see the first Troubleshooting item).
+When it's already installed, it only asks "Update?" and reopens a running app at the end. Once in a while an update changes the agent; the installer then tells you to turn the permissions on again (see the first Troubleshooting item).
 
 **Uninstall:** removes the apps, the `omm` command, settings and caches. KakaoTalk and your sign-in stay.
 
 ```sh
 ~/.oh-my-message/scripts/uninstall.sh && rm -rf ~/.oh-my-message
+```
+
+**Add Instagram later:** if you skipped it at first, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | OMM_INSTAGRAM=1 sh
 ```
 
 If you installed by hand, update with `git pull && ./scripts/install.sh` and uninstall with `./scripts/uninstall.sh` in that folder.
