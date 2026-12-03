@@ -1,0 +1,48 @@
+# 카카오톡 엔진(openkakao-cli + patches/openkakao-cli)을 미리 빌드해 릴리스 "engine"에 올린다.
+# scripts/install.sh가 이 파일을 받으므로 사용자는 Rust 없이 설치한다. 이름은 scripts/engine-name.sh(패치가 바뀌면 새 이름).
+name: engine
+on:
+  push:
+    branches: [main]
+    paths: [patches/openkakao-cli/**, scripts/engine-name.sh, .github/workflows/engine.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name
+        run: |
+          echo "ENGINE=$(scripts/engine-name.sh)" >> "$GITHUB_ENV"
+          echo "TAG=$(cat patches/openkakao-cli/TAG)" >> "$GITHUB_ENV"
+      - name: Skip if already released
+        run: |
+          if gh release view engine --json assets -q '.assets[].name' 2>/dev/null | grep -qx "$ENGINE.tar.gz"; then
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+      - name: Build (Apple silicon + Intel)
+        if: env.SKIP != '1'
+        run: |
+          git clone -q https://github.com/JungHoonGhae/openkakao-cli.git okc
+          cd okc
+          git checkout -q "$TAG"
+          git -c user.name=ci -c user.email=ci@localhost am -q ../patches/openkakao-cli/*.patch
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export MACOSX_DEPLOYMENT_TARGET=13.0
+          cargo build --release -q --target aarch64-apple-darwin
+          cargo build --release -q --target x86_64-apple-darwin
+          mkdir -p ../out
+          lipo -create -output ../out/openkakao-cli target/aarch64-apple-darwin/release/openkakao-cli target/x86_64-apple-darwin/release/openkakao-cli
+          codesign --force --sign - ../out/openkakao-cli
+          ../out/openkakao-cli --version
+          tar -czf "../$ENGINE.tar.gz" -C ../out openkakao-cli
+      - name: Upload
+        if: env.SKIP != '1'
+        run: |
+          gh release view engine >/dev/null 2>&1 || gh release create engine --latest=false --title "KakaoTalk engine (prebuilt)" \
+            --notes "Prebuilt openkakao-cli with this repository's patches, used by scripts/install.sh. Not a release of oh-my-message itself."
+          gh release upload engine "$ENGINE.tar.gz" --clobber
