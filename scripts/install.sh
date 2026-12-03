@@ -26,21 +26,24 @@ ask_yes() {  # ask_yes <질문>: [Y/n], Return은 예
   case "$ans" in [nN]*) return 1 ;; *) return 0 ;; esac
 }
 
-# Homebrew가 없을 때 인스타그램용으로 설치할지: OMM_INSTAGRAM=1이면 묻지 않고 설치, 터미널이 없으면 건너뜀
-want_homebrew() {
+# 인스타그램 도구를 설치할지: OMM_INSTAGRAM=1이면 묻지 않고 설치. 업데이트이거나 터미널이 없으면 건너뜀
+want_instagram() {
   [ "${OMM_INSTAGRAM:-0}" = 1 ] && return 0
+  [ "$UPDATE" = 1 ] && return 1
   has_tty || return 1
   echo
   if [ $KO = 1 ]; then
-    echo "  인스타그램 DM에는 ${B}Homebrew${R}가 필요합니다. 지금 이 Mac에는 없습니다."
-    echo "  ${D}Homebrew는 Mac용 무료 프로그램 관리자입니다(brew.sh). 설치에 약 5분, Mac 암호가 필요합니다."
-    echo "  /opt/homebrew(Intel은 /usr/local)에 설치되고, 나중에 다른 프로그램 설치에도 쓰입니다.${R}"
-    printf '  Homebrew를 설치할까요? 카카오톡만 쓰면 Return으로 건너뛰세요. [y/N] '
+    echo "  ${B}인스타그램 DM도 쓸까요?${R} (선택)"
+    echo "  ${D}instagram-cli를 그 제작자의 Homebrew 저장소(supreme-gg-gg/tap)에서 설치하고, Homebrew가 그 저장소를 믿도록 등록합니다."
+    command -v brew >/dev/null 2>&1 || echo "  Homebrew(Mac용 무료 프로그램 관리자, brew.sh)가 없어서 먼저 설치합니다. 약 5분, Mac 암호가 필요합니다."
+    echo "  비공식 API라 인스타그램이 계정 인증을 요청할 수 있습니다.${R}"
+    printf '  설치할까요? 카카오톡만 쓰면 Return으로 건너뛰세요. [y/N] '
   else
-    echo "  Instagram DMs need ${B}Homebrew${R}, which this Mac doesn't have."
-    echo "  ${D}Homebrew is a free package manager for macOS (brew.sh). It takes about 5 minutes and your Mac password."
-    echo "  It goes in /opt/homebrew (/usr/local on Intel) and stays for other software too.${R}"
-    printf '  Install Homebrew? Press Return to skip if you only use KakaoTalk. [y/N] '
+    echo "  ${B}Use Instagram DMs too?${R} (optional)"
+    echo "  ${D}This installs instagram-cli from its maker's Homebrew tap (supreme-gg-gg/tap) and marks that tap as trusted in Homebrew."
+    command -v brew >/dev/null 2>&1 || echo "  Homebrew (a free package manager for macOS, brew.sh) is missing, so it's installed first. About 5 minutes, needs your Mac password."
+    echo "  It's an unofficial API, so Instagram may ask you to verify your account.${R}"
+    printf '  Install it? Press Return to skip if you only use KakaoTalk. [y/N] '
   fi
   read -r ans </dev/tty || return 1
   case "$ans" in [yY]*) return 0 ;; *) return 1 ;; esac
@@ -56,6 +59,19 @@ command -v python3 >/dev/null 2>&1 || die "python3 is needed: xcode-select --ins
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "Python 3.9 or later is needed."
 [ -d /Applications/KakaoTalk.app ] || echo "Note: KakaoTalk for Mac is not installed. Get it from the App Store to use KakaoTalk."
 
+AGENT_APP="$HOME/Library/Application Support/oh-my-message/oh-my-message Agent.app"
+UPDATE=0; [ -x "$BIN/omm" ] && [ -d "$AGENT_APP" ] && UPDATE=1
+AGENT_BEFORE="$(cat "$AGENT_APP/Contents/Resources/source-hash" 2>/dev/null || true)"
+if [ "$UPDATE" = 1 ]; then
+  if [ $KO = 1 ]; then
+    printf '\n%s\n  %s\n  %s\n%s\n' "$LINE" "${B}oh-my-message 업데이트${R}" "${D}이미 설치돼 있어 새 버전으로 바꿉니다. 설정과 권한은 그대로이고, 실행 중인 앱은 다시 시작합니다.${R}" "$LINE"
+    Q="  업데이트할까요?"; NO="  업데이트하지 않았습니다."
+  else
+    printf '\n%s\n  %s\n  %s\n%s\n' "$LINE" "${B}Updating oh-my-message${R}" "${D}It's already installed, so this swaps in the new version. Settings and permissions stay; a running app restarts.${R}" "$LINE"
+    Q="  Update?"; NO="  Not updated."
+  fi
+  ask_yes "$Q" || { echo "$NO"; exit 1; }
+else
 if [ $KO = 1 ]; then cat <<EOF
 
 ${LINE}
@@ -68,7 +84,7 @@ ${LINE}
     • 앱               ${D}~/Applications/$APP_NAME.app${R}
     • 에이전트         ${D}~/Library/Application Support/oh-my-message/${R}
     • 설정·캐시        ${D}~/.cache/oh-my-message/${R}
-    • 인스타그램 도구  ${D}선택. Homebrew가 없으면 설치할지 따로 묻습니다${R}
+    • 인스타그램 도구  ${D}선택. 설치 중에 따로 묻습니다${R}
 
   ${C}앱을 쓰는 동안 자동으로 일어나는 일${R}
     • 앱을 열면 에이전트가 백그라운드에서 이 Mac 안에서만 열리는 서버(127.0.0.1:8765)를 띄웁니다.
@@ -97,7 +113,7 @@ ${LINE}
     • App               ${D}~/Applications/$APP_NAME.app${R}
     • Agent             ${D}~/Library/Application Support/oh-my-message/${R}
     • Settings, caches  ${D}~/.cache/oh-my-message/${R}
-    • Instagram tools   ${D}optional. If Homebrew is missing, you're asked separately${R}
+    • Instagram tools   ${D}optional. You're asked separately${R}
 
   ${C}What happens by itself while you use it${R}
     • Opening the app starts the agent, which runs a server only this Mac can reach (127.0.0.1:8765).
@@ -117,6 +133,7 @@ EOF
 fi
 if [ $KO = 1 ]; then Q="  설치할까요?"; NO="  설치하지 않았습니다. 아무것도 바뀌지 않았습니다."; else Q="  Install?"; NO="  Not installed. Nothing was changed."; fi
 ask_yes "$Q" || { echo "$NO"; exit 1; }
+fi
 
 ENGINE="$("$ROOT/scripts/engine-name.sh")"
 say "KakaoTalk engine: $ENGINE (openkakao-cli $OPENKAKAO_TAG + patches for English KakaoTalk UI and KakaoTalk 26.5)"
@@ -155,8 +172,8 @@ if [ "${OMM_SKIP_INSTAGRAM:-0}" = 1 ]; then
   say "Instagram: skipped (OMM_SKIP_INSTAGRAM=1)"
 elif command -v instagram-cli >/dev/null 2>&1; then
   say "Instagram: instagram-cli $(instagram-cli --version 2>/dev/null) is installed"
-elif ! command -v brew >/dev/null 2>&1 && ! want_homebrew; then
-  say "Instagram: skipped (needs Homebrew). KakaoTalk works without it. For Instagram later: OMM_INSTAGRAM=1 and the same install command."
+elif ! want_instagram; then
+  say "Instagram: skipped. KakaoTalk works without it. To add it later, run the install command with OMM_INSTAGRAM=1."
 else
   if ! command -v brew >/dev/null 2>&1; then
     say "Installing Homebrew (free, used for Instagram, about 5 minutes)"
@@ -164,10 +181,16 @@ else
     { sudo -v && NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; } ||
       echo "Homebrew could not be installed. KakaoTalk still works; see https://brew.sh for Instagram."
   fi
-  say "Instagram: installing instagram-cli (optional, used for Instagram DMs)"
-  command -v brew >/dev/null 2>&1 && brew tap supreme-gg-gg/tap && brew install instagram-cli || echo "instagram-cli could not be installed. KakaoTalk still works; run this script again later for Instagram."
+  say "Instagram: installing instagram-cli from supreme-gg-gg/tap"
+  if command -v brew >/dev/null 2>&1 && brew tap supreme-gg-gg/tap; then
+    # 새 Homebrew는 믿는다고 등록한 tap의 formula만 설치함(brew trust). 이 명령이 없는 예전 Homebrew는 그냥 설치됨
+    brew trust --formula supreme-gg-gg/tap/instagram-cli >/dev/null 2>&1 || true
+    brew install instagram-cli || echo "instagram-cli could not be installed. KakaoTalk still works; run the install command with OMM_INSTAGRAM=1 later."
+  else
+    echo "instagram-cli could not be installed. KakaoTalk still works; run the install command with OMM_INSTAGRAM=1 later."
+  fi
 fi
-command -v ffmpeg >/dev/null 2>&1 || echo "Optional: brew install ffmpeg to send mov and other videos to Instagram."
+command -v instagram-cli >/dev/null 2>&1 && ! command -v ffmpeg >/dev/null 2>&1 && echo "Optional: brew install ffmpeg to send mov and other videos to Instagram."
 
 say "KakaoTalk window helper"
 swiftc -O -swift-version 5 -suppress-warnings -o "$ROOT/helpers/kakao-axwatch/kakao-axwatch.new" "$ROOT/helpers/kakao-axwatch/main.swift"
@@ -181,6 +204,24 @@ ln -sf "$ROOT/omm" "$BIN/omm"
 say "App ($APP_NAME)"
 APP_NAME="$APP_NAME" "$ROOT/macos/build.sh"
 
+AGENT_AFTER="$(cat "$AGENT_APP/Contents/Resources/source-hash" 2>/dev/null || true)"
+if [ "$UPDATE" = 1 ]; then
+  # 새 코드로 다시 시작: 실행 중인 앱을 닫고, 에이전트가 바뀌었으면 에이전트를, 아니면 서버만 끔(에이전트가 5초 안에 서버를 다시 띄움)
+  osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true
+  if [ "$AGENT_BEFORE" != "$AGENT_AFTER" ]; then pkill -f "$AGENT_APP" 2>/dev/null || true; fi
+  pkill -TERM -f "$BIN/omm serve" 2>/dev/null || true  # 이 사용자의 서버만(경로로 구분)
+  if [ $KO = 1 ]; then
+    printf '\n%s\n  %s\n' "$LINE" "${G}${B}✓ 업데이트 끝${R}"
+    [ "$AGENT_BEFORE" != "$AGENT_AFTER" ] && echo "  ${B}이번 업데이트는 에이전트가 바뀌어 권한을 다시 켜야 합니다.${R} 앱 안내를 따라 ${B}oh-my-message Agent${R}에 손쉬운 사용과 전체 디스크 접근을 켜세요. 목록에 예전 항목이 있으면 − 로 지우고 다시 넣으세요."
+    printf '%s\n' "$LINE"
+  else
+    printf '\n%s\n  %s\n' "$LINE" "${G}${B}✓ Updated${R}"
+    [ "$AGENT_BEFORE" != "$AGENT_AFTER" ] && echo "  ${B}This update changed the agent, so permissions need turning on again.${R} Follow the app to turn on Accessibility and Full Disk Access for ${B}oh-my-message Agent${R}. If an old entry is listed, remove it with − and add it again."
+    printf '%s\n' "$LINE"
+  fi
+  [ "${OMM_NO_OPEN:-0}" = 1 ] || { sleep 1; open "$HOME/Applications/$APP_NAME.app"; }
+  exit 0
+fi
 if [ $KO = 1 ]; then cat <<EOF
 
 ${LINE}

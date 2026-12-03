@@ -17,7 +17,10 @@
 | `helpers/iglogin.mjs` | 인스타 로그인: 단계 사이에 클라이언트를 유지해 인증 앱·SMS·백업·이메일 보안·보안 확인 코드를 이어 받고, 성공하면 실제 호출로 세션 검증 |
 | `helpers/igmedia.mjs` | 인스타 DM 사진·동영상 전송(실험 기능, 기본 꺼짐) |
 | `patches/openkakao-cli/` | openkakao-cli v1.19.4에 거는 패치: 영어 카톡 UI, 카톡 26.5 전송 버튼, 파일 이름 읽기, 영어 검색 버튼, 메뉴 없이 Return으로 방 열기, `ax-chats --limit`, Return도 안 먹으면 보낸 척하지 않고 글을 거둬들임, 단톡방 @멘션 목록이 첫 Return을 먹으면 한 번 더 Return |
-| `scripts/install.sh` | 설치 스크립트 초안(공개 전 마무리 예정) |
+| `scripts/get.sh` | 한 줄 설치·업데이트(`curl … \| sh`): Command Line Tools 없으면 묻고 설치 → `~/.oh-my-message`에 clone/pull → `install.sh` |
+| `scripts/install.sh` | 설치·업데이트: 바뀌는 것·자동 동작 안내 후 동의, 엔진 받기(없으면 Rust 빌드), 인스타그램은 묻고 설치(Homebrew·`brew trust`), 앱 빌드. 이미 설치돼 있으면 짧게 "업데이트할까요?" 후 실행 중인 앱·서버 재시작. 화면 문구는 Mac 언어(한/영) |
+| `scripts/engine-name.sh`, `.github/workflows/engine.yml` | 패치한 openkakao-cli를 Actions가 universal로 빌드해 릴리스 `engine`에 올림(이름 = `patches/openkakao-cli/TAG` + 패치 해시). 패치를 바꾸면 main 머지 후 자동 빌드 |
+| `.github/workflows/install-test.yml` | GitHub Mac에서 Homebrew·Xcode·Command Line Tools를 지우고 `get.sh`로 처음부터 설치하는 시험(PR에서 설치 스크립트가 바뀌면 돎) |
 | `.github/ISSUE_TEMPLATE/` | 문제 제보·제안 이슈 양식. 앱 설정 → 문의가 이 양식을 엶(문제 제보는 `env`에 환경 자동 입력) |
 | `tests/ui/*.mjs` | 헤드리스 Chrome으로 화면을 실제처럼 조작하는 시험 |
 | `docs/` | 구조(ARCHITECTURE.md), 개발·시험·주의점(DEVELOPMENT.md) |
@@ -27,7 +30,7 @@
 ## 개발 루프
 
 1. 서버는 `omm`, 화면은 `web/index.html`을 고친다.
-2. `./omm selftest`를 돌린다(화면 JS·`igd.mjs` 문법 검사 포함).
+2. `./omm selftest`를 돌린다(화면 JS·`igd.mjs` 문법 검사 포함). 새 사용자는 macOS 기본 Python 3.9로 돌므로 `/usr/bin/python3 omm selftest`도 통과해야 한다(3.9의 `time.monotonic()`은 프로세스 시작 때 0 근처).
 3. 서버만 다시 띄운다: `pkill -TERM -f 'python.*omm serve'`(`omm serve`만 쓰면 이 문자열을 담은 다른 프로세스까지 잡힘) → 에이전트가 5초 안에 다시 띄움. 앱 창은 ⌘R.
 4. 화면 시험: `tests/ui/*.mjs`(DEVELOPMENT.md 참고). 서버의 읽기·보내기 경로를 고쳤으면 `./omm demo`에서 `tests/ui/demo-chat.mjs`도 돌린다(데모는 `kakao_history` 등을 가짜로 바꿔 끼우므로 인자를 바꾸면 데모가 깨짐). 실제 전송 시험은 **나와의 채팅**에서만.
 

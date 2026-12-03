@@ -235,12 +235,18 @@ Please keep chat contents, chat names, phone numbers and other personal data out
 curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
 ```
 
-Once in a while an update changes the agent. The install then prints `built agent`, and you need to turn the permissions on again (see the first Troubleshooting item).
+When it's already installed, it only asks "Update?" and reopens a running app at the end. Once in a while an update changes the agent; the installer then tells you to turn the permissions on again (see the first Troubleshooting item).
 
 **Uninstall:** removes the apps, the `omm` command, settings and caches. KakaoTalk and your sign-in stay.
 
 ```sh
 ~/.oh-my-message/scripts/uninstall.sh && rm -rf ~/.oh-my-message
+```
+
+**Add Instagram later:** if you skipped it at first, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | OMM_INSTAGRAM=1 sh
 ```
 
 If you installed by hand, update with `git pull && ./scripts/install.sh` and uninstall with `./scripts/uninstall.sh` in that folder.

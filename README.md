@@ -235,12 +235,18 @@ oh-my-message.app (WKWebView) ──127.0.0.1:8765──▶ omm serve  (oh-my-me
 curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
 ```
 
-드물게 업데이트에 에이전트 변경이 들어 있으면, 설치가 끝날 때 `built agent`라고 나오고 권한을 다시 켜야 합니다(문제 해결의 첫 항목).
+이미 설치돼 있으면 "업데이트할까요?"만 묻고, 끝나면 실행 중인 앱을 다시 엽니다. 드물게 에이전트가 바뀐 업데이트는 끝날 때 권한을 다시 켜라고 알려 줍니다(문제 해결의 첫 항목).
 
 **제거:** 앱, `omm` 명령, 설정, 캐시를 지웁니다. 카카오톡과 로그인은 그대로입니다.
 
 ```sh
 ~/.oh-my-message/scripts/uninstall.sh && rm -rf ~/.oh-my-message
+```
+
+**인스타그램을 나중에 추가:** 처음에 건너뛰었다면 이렇게 실행합니다.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | OMM_INSTAGRAM=1 sh
 ```
 
 직접 받아 설치했다면 그 폴더에서 `git pull && ./scripts/install.sh`로 업데이트하고 `./scripts/uninstall.sh`로 제거합니다.
