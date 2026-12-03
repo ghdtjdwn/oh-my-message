@@ -87,6 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts
 | 방을 열면 카카오톡·인스타그램에서도 **읽음**으로 표시됩니다. | 실제 앱에서 방을 연 것과 같습니다. |
 | 새 메시지가 온 방을 알려고 macOS 알림 센터 기록을 읽습니다. | 그래서 전체 디스크 접근 권한이 필요합니다. |
 | 대화 내용은 디스크에 저장하지 않고, 카카오톡·인스타그램 말고 다른 곳으로 보내지 않습니다. | 방 목록과 알림의 방 번호만 `~/.cache/oh-my-message`에 둡니다. |
+| 설치·업데이트·제거할 때 GitHub에서 빈 파일을 하나 받습니다. | 몇 번 설치됐는지 세려는 것입니다(GitHub가 다운로드 수만 셈). 보내는 정보는 없고, 앱은 쓰는 동안 아무것도 보내지 않습니다. 끄려면 `OMM_NO_STATS=1`. |
 
 권한(손쉬운 사용·전체 디스크 접근)은 설치가 바꾸지 않습니다. 앱을 처음 열 때 안내를 따라 직접 켭니다.
 
@@ -101,7 +102,7 @@ cd oh-my-message
 ./scripts/install.sh
 ```
 
-환경 변수: `OMM_BUILD_ENGINE=1`(엔진을 받지 않고 Rust로 직접 빌드), `OMM_INSTAGRAM=1`(Homebrew가 없으면 묻지 않고 설치), `OMM_SKIP_INSTAGRAM=1`(인스타그램 건너뛰기), `OMM_YES=1`(묻지 않고 설치).
+환경 변수: `OMM_BUILD_ENGINE=1`(엔진을 받지 않고 Rust로 직접 빌드), `OMM_INSTAGRAM=1`(Homebrew가 없으면 묻지 않고 설치), `OMM_SKIP_INSTAGRAM=1`(인스타그램 건너뛰기), `OMM_YES=1`(묻지 않고 설치), `OMM_NO_STATS=1`(설치 횟수 세기 끄기).
 </details>
 
 ### 2. 처음 실행: 1분짜리 안내

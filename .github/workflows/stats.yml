@@ -1,0 +1,29 @@
+# 하루 한 번 GitHub 방문·복제 기록(14일만 보관됨)과 릴리스 다운로드 수를 stats-data 브랜치에 쌓음.
+# 방문·복제는 저장소 관리 권한이 필요함: 비밀값 TRAFFIC_TOKEN(fine-grained, 이 저장소, Administration: Read-only)이 없으면 다운로드 수만 쌓음.
+name: stats
+on:
+  schedule: [{cron: "17 0 * * *"}]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: stats
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out stats-data
+        run: |
+          git fetch origin stats-data && git worktree add data origin/stats-data && git -C data switch -c stats-data \
+            || { git worktree add --detach data && git -C data switch --orphan stats-data; }
+      - name: Collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+        run: python3 scripts/stats-collect.py data
+      - name: Save
+        run: |
+          cd data
+          git add -A
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "stats $(date -u +%F)" || exit 0
+          git push -q origin stats-data
