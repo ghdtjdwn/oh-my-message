@@ -3,7 +3,7 @@
 #   ./scripts/install.sh
 # 하는 일: 필요한 도구 확인 → 패치한 openkakao-cli 받기(없으면 빌드) → instagram-cli 설치(선택) → 도우미 빌드 → omm 연결 → 앱 빌드 → 앱 열기
 # 다시 실행해도 안전함(업데이트할 때도 git pull 후 다시 실행). 이 폴더를 지우면 앱이 동작하지 않음.
-# 환경 변수: APP_NAME(앱 이름, 기본 oh-my-message), OMM_BUILD_ENGINE=1(엔진을 받지 않고 직접 빌드), OMM_SKIP_INSTAGRAM=1(인스타 건너뜀), OMM_INSTAGRAM=1(Homebrew가 없으면 묻지 않고 설치), OMM_NO_OPEN=1(끝나고 앱을 열지 않음), OMM_YES=1(안내 후 묻지 않고 설치)
+# 환경 변수: APP_NAME(앱 이름, 기본 oh-my-message), OMM_BUILD_ENGINE=1(엔진을 받지 않고 직접 빌드), OMM_SKIP_INSTAGRAM=1(인스타 건너뜀), OMM_INSTAGRAM=1(Homebrew가 없으면 묻지 않고 설치), OMM_NO_OPEN=1(끝나고 앱을 열지 않음), OMM_YES=1(안내 후 묻지 않고 설치), OMM_NO_STATS=1(설치 횟수 세기 끔)
 set -eu
 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"  # 방금 설치했거나 셸에 등록 안 된 Homebrew도 찾음
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +18,8 @@ KO=0; case "$(defaults read -g AppleLanguages 2>/dev/null | sed -n 2p)" in *'"ko
 B="$(printf '\033[1m')"; D="$(printf '\033[2m')"; C="$(printf '\033[36m')"; G="$(printf '\033[32m')"; R="$(printf '\033[0m')"
 LINE="${D}────────────────────────────────────────────────────────────${R}"
 has_tty() { ( exec </dev/tty ) 2>/dev/null; }
+# 설치·업데이트 횟수: GitHub 릴리스 stats의 빈 파일을 받기만 함(GitHub가 다운로드 수를 셈). 보내는 정보 없음. CI·OMM_NO_STATS=1이면 안 함
+count() { [ -z "${CI:-}" ] && [ "${OMM_NO_STATS:-0}" != 1 ] || return 0; (curl -fsL -o /dev/null -m 10 "https://github.com/ghdtjdwn/oh-my-message/releases/download/stats/$1" >/dev/null 2>&1 &) ; }
 # 묻기: 터미널이 없으면(자동 실행) 묻지 않고 기본값으로 진행
 ask_yes() {  # ask_yes <질문>: [Y/n], Return은 예
   [ "${OMM_YES:-0}" = 1 ] && return 0
@@ -94,6 +96,8 @@ ${LINE}
     • 방을 열면 카카오톡·인스타그램에서도 ${B}읽음${R}으로 표시됩니다.
     • 새 메시지가 온 방을 알려고 macOS 알림 센터 기록을 읽습니다.
     • 대화 내용은 디스크에 저장하지 않고, 카카오톡·인스타그램 말고 다른 곳으로 보내지 않습니다.
+    • 설치·업데이트·제거 횟수를 세려고 GitHub에서 빈 파일을 하나 받습니다.
+      ${D}보내는 정보는 없고, 엔진을 받을 때와 같습니다. 끄려면 OMM_NO_STATS=1${R}
 
   ${C}알아 둘 것${R}
     • 권한(손쉬운 사용·전체 디스크 접근)은 설치가 바꾸지 않습니다. 앱을 처음 열 때 직접 켭니다.
@@ -123,6 +127,8 @@ ${LINE}
     • Opening a chat marks it as ${B}read${R} in KakaoTalk and Instagram too.
     • It reads the macOS Notification Center history to know which chat got a new message.
     • Messages are never written to disk and go nowhere but KakaoTalk and Instagram.
+    • To count installs, updates and uninstalls, it downloads one empty file from GitHub.
+      ${D}Nothing is sent; it's the same as downloading the engine. Turn off with OMM_NO_STATS=1${R}
 
   ${C}Good to know${R}
     • The install doesn't touch permissions. You turn on Accessibility and Full Disk Access when the app first opens.
@@ -219,6 +225,7 @@ if [ "$UPDATE" = 1 ]; then
     [ "$AGENT_BEFORE" != "$AGENT_AFTER" ] && echo "  ${B}This update changed the agent, so permissions need turning on again.${R} Follow the app to turn on Accessibility and Full Disk Access for ${B}oh-my-message Agent${R}. If an old entry is listed, remove it with − and add it again."
     printf '%s\n' "$LINE"
   fi
+  count update
   [ "${OMM_NO_OPEN:-0}" = 1 ] || { sleep 1; open "$HOME/Applications/$APP_NAME.app"; }
   exit 0
 fi
@@ -257,4 +264,5 @@ ${LINE}
 ${LINE}
 EOF
 fi
+count install
 [ "${OMM_NO_OPEN:-0}" = 1 ] || open "$HOME/Applications/$APP_NAME.app"

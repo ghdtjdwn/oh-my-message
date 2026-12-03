@@ -87,6 +87,7 @@ The install command shows what it will change and **asks first**. Answer `n` to 
 | Opening a chat marks it as **read** in KakaoTalk and Instagram too. | The same as opening it in the real app. |
 | It reads the macOS Notification Center history to know which chat got a new message. | That's why it needs Full Disk Access. |
 | Messages are never written to disk and go nowhere but KakaoTalk and Instagram. | Only the chat list and notification chat numbers are kept in `~/.cache/oh-my-message`. |
+| Installing, updating or uninstalling downloads one empty file from GitHub. | That counts installs (GitHub only counts downloads). Nothing is sent, and the app sends nothing while you use it. Turn off with `OMM_NO_STATS=1`. |
 
 The install doesn't touch permissions. You turn on Accessibility and Full Disk Access yourself when the app first opens.
 
@@ -101,7 +102,7 @@ cd oh-my-message
 ./scripts/install.sh
 ```
 
-Environment variables: `OMM_BUILD_ENGINE=1` (build the engine with Rust instead of downloading it), `OMM_INSTAGRAM=1` (install Homebrew without asking if it's missing), `OMM_SKIP_INSTAGRAM=1` (skip Instagram), `OMM_YES=1` (don't ask).
+Environment variables: `OMM_BUILD_ENGINE=1` (build the engine with Rust instead of downloading it), `OMM_INSTAGRAM=1` (install Homebrew without asking if it's missing), `OMM_SKIP_INSTAGRAM=1` (skip Instagram), `OMM_YES=1` (don't ask), `OMM_NO_STATS=1` (don't count the install).
 </details>
 
 ### 2. First launch: a one-minute walkthrough

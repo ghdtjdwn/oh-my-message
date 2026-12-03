@@ -21,6 +21,7 @@
 | `scripts/install.sh` | 설치·업데이트: 바뀌는 것·자동 동작 안내 후 동의, 엔진 받기(없으면 Rust 빌드), 인스타그램은 묻고 설치(Homebrew·`brew trust`), 앱 빌드. 이미 설치돼 있으면 짧게 "업데이트할까요?" 후 실행 중인 앱·서버 재시작. 화면 문구는 Mac 언어(한/영) |
 | `scripts/engine-name.sh`, `.github/workflows/engine.yml` | 패치한 openkakao-cli를 Actions가 universal로 빌드해 릴리스 `engine`에 올림(이름 = `patches/openkakao-cli/TAG` + 패치 해시). 패치를 바꾸면 main 머지 후 자동 빌드 |
 | `.github/workflows/install-test.yml` | GitHub Mac에서 Homebrew·Xcode·Command Line Tools를 지우고 `get.sh`로 처음부터 설치하는 시험(PR에서 설치 스크립트가 바뀌면 돎) |
+| `.github/workflows/stats.yml`, `scripts/stats-collect.py`, `scripts/stats.sh` | 하루 한 번 방문·복제(14일만 보관됨)·유입·릴리스 다운로드 수를 `stats-data` 브랜치(`stats.json`, `STATS.md`)에 쌓음. 방문·복제는 비밀값 `TRAFFIC_TOKEN`(Administration: Read) 필요. `stats.sh`로 보기. 설치·업데이트·제거 횟수는 install.sh·uninstall.sh가 릴리스 `stats`의 빈 파일(`install`·`update`·`uninstall`)을 받아 셈(CI·`OMM_NO_STATS=1`이면 안 셈). 앱은 아무것도 보내지 않음 |
 | `.github/ISSUE_TEMPLATE/` | 문제 제보·제안 이슈 양식. 앱 설정 → 문의가 이 양식을 엶(문제 제보는 `env`에 환경 자동 입력) |
 | `tests/ui/*.mjs` | 헤드리스 Chrome으로 화면을 실제처럼 조작하는 시험 |
 | `docs/` | 구조(ARCHITECTURE.md), 개발·시험·주의점(DEVELOPMENT.md) |
