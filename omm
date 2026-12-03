@@ -32,6 +32,7 @@ import threading
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socketserver
 from pathlib import Path
 import platform
 import plistlib
@@ -2130,6 +2131,12 @@ def demo():
 
 
 class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        """HTTPServer.server_bind는 socket.getfqdn으로 역방향 DNS를 물어 DNS가 느린 망(VPN, GitHub Mac의 python.org Python)에서 시작이 멈춤.
+        127.0.0.1에서만 열므로 묻지 않음."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def handle_error(self, request, client_address):
         """화면이 연결을 끊은 것(새로고침·앱 종료)은 오류가 아님: 로그에 남기지 않음."""
         if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
