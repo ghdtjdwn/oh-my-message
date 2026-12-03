@@ -40,27 +40,60 @@ curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts
 
 1~3분 뒤 앱이 저절로 열립니다. 그다음은 앱 안내를 따라가면 됩니다.
 
-- **필요한 도구는 알아서 설치합니다.** Apple의 무료 개발 도구(Xcode Command Line Tools)가 없으면 설치하느라 5~10분 더 걸리고, Mac 암호를 한 번 묻습니다. 암호는 화면에 보이지 않으니 입력하고 <kbd>Return</kbd>을 누르세요.
+- **필요한 도구가 없으면 물어보고 설치합니다.** Apple의 무료 개발 도구(Xcode Command Line Tools)가 없으면 설치하느라 5~10분 더 걸리고, Mac 암호를 한 번 묻습니다. 암호는 화면에 보이지 않으니 입력하고 <kbd>Return</kbd>을 누르세요.
 - **인스타그램을 쓸지 묻습니다.** 인스타그램 DM에는 [Homebrew](https://brew.sh)가 필요합니다. 없으면 설치할지 물어봅니다(`y`면 약 5분). 카카오톡만 쓰면 <kbd>Return</kbd>으로 건너뛰세요.
 - **"확인되지 않은 개발자" 경고는 나오지 않습니다.** 앱을 받아 오는 대신 내 Mac에서 직접 만들기 때문입니다. 이 프로젝트는 Apple 공증을 받지 않았습니다.
 - 앱은 `~/.oh-my-message` 폴더에서 실행됩니다. 이 폴더는 지우지 마세요.
 
+#### 설치 전에 알아 둘 것
+
+설치 명령은 바꿀 내용을 먼저 보여 주고 **물어본 뒤에** 설치합니다. 언제든 `n`으로 멈출 수 있습니다.
+
+**묻고 나서 하는 일**
+
+| 언제 | 하는 일 |
+|---|---|
+| Apple 개발 도구가 없을 때 | Xcode Command Line Tools(무료)를 Apple에서 받아 설치합니다. 5~10분, Mac 암호 필요. |
+| 설치를 시작할 때 | 아래 "이 Mac에 생기는 것"을 만듭니다. |
+| Homebrew가 없을 때 | 인스타그램용으로 [Homebrew](https://brew.sh)를 설치할지 묻습니다. 기본은 건너뛰기. |
+
+**이 Mac에 생기는 것** (지우기: `~/.oh-my-message/scripts/uninstall.sh`)
+
+| 무엇 | 어디 |
+|---|---|
+| 이 저장소 (앱이 여기서 실행됨) | `~/.oh-my-message` |
+| 카카오톡 엔진: 패치한 [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli). 이 저장소의 패치로 GitHub Actions가 빌드한 [파일](https://github.com/ghdtjdwn/oh-my-message/releases/tag/engine)을 받음 | `~/.local/bin/openkakao-cli` |
+| `omm` 명령 | `~/.local/bin/omm` |
+| 앱 | `~/Applications/oh-my-message.app` |
+| 에이전트 (권한을 받는 백그라운드 앱) | `~/Library/Application Support/oh-my-message/` |
+| 설정과 캐시 (대화 내용은 없음) | `~/.cache/oh-my-message/` |
+| 인스타그램을 고른 경우: instagram-cli | Homebrew |
+
+**앱을 쓰는 동안 저절로 일어나는 일**
+
+| 일어나는 일 | 알아 둘 점 |
+|---|---|
+| 앱을 열면 에이전트가 이 Mac 안에서만 열리는 서버(`127.0.0.1:8765`)를 띄웁니다. | 앱을 닫아도 계속 돌고, 로그아웃·재시동하면 꺼집니다. 로그인할 때 저절로 켜지지 않습니다. 끄려면 `pkill -f "oh-my-message Agent"`. |
+| 카카오톡 창을 화면 밖에 숨기고, 손쉬운 사용으로 대화를 읽고 보냅니다. | 카카오톡으로 직접 가면 창이 돌아오고, 돌아오면 다시 숨습니다. 설정에서 끌 수 있습니다. |
+| 지금 보는 방 말고 열려 있던 카카오톡 **채팅창을 닫습니다**. | 카카오톡 메인 창은 그대로입니다. |
+| 방을 열면 카카오톡·인스타그램에서도 **읽음**으로 표시됩니다. | 실제 앱에서 방을 연 것과 같습니다. |
+| 새 메시지가 온 방을 알려고 macOS 알림 센터 기록을 읽습니다. | 그래서 전체 디스크 접근 권한이 필요합니다. |
+| 대화 내용은 디스크에 저장하지 않고, 카카오톡·인스타그램 말고 다른 곳으로 보내지 않습니다. | 방 목록과 알림의 방 번호만 `~/.cache/oh-my-message`에 둡니다. |
+
+권한(손쉬운 사용·전체 디스크 접근)은 설치가 바꾸지 않습니다. 앱을 처음 열 때 안내를 따라 직접 켭니다.
+
 <details>
-<summary>설치 명령이 무엇을 하는지 / 직접 설치하기</summary>
+<summary>직접 받아 설치하기</summary>
 
-[`scripts/get.sh`](scripts/get.sh)는 Xcode Command Line Tools가 없으면 설치하고, 이 저장소를 `~/.oh-my-message`에 받고 [`scripts/install.sh`](scripts/install.sh)를 실행합니다. 설치 스크립트가 하는 일은 다음과 같습니다.
-
-1. 카카오톡 엔진(패치한 [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli))을 `~/.local/bin`에 넣습니다. 이 저장소의 패치로 GitHub Actions가 미리 빌드한 파일([engine 릴리스](https://github.com/ghdtjdwn/oh-my-message/releases/tag/engine))을 받습니다. 직접 빌드하려면 `OMM_BUILD_ENGINE=1`을 붙이세요(Rust 필요).
-2. 인스타그램용 instagram-cli를 [Homebrew](https://brew.sh)로 설치합니다. Homebrew가 없으면 설치할지 묻고(`OMM_INSTAGRAM=1`이면 묻지 않고 설치), 건너뛰어도 카카오톡은 그대로 됩니다.
-3. 작은 macOS 앱 두 개(화면 앱, 권한을 맡는 에이전트)를 Swift로 빌드해 `~/Applications`와 `~/Library/Application Support/oh-my-message`에 넣고, 앱을 엽니다.
-
-원하는 폴더에 직접 받아 설치해도 됩니다.
+원하는 폴더에 받아 설치해도 됩니다. 설치 스크립트는 같은 안내를 보여 주고 묻습니다.
 
 ```sh
 git clone https://github.com/ghdtjdwn/oh-my-message.git
 cd oh-my-message
 ./scripts/install.sh
 ```
+
+환경 변수: `OMM_BUILD_ENGINE=1`(엔진을 받지 않고 Rust로 직접 빌드), `OMM_INSTAGRAM=1`(Homebrew가 없으면 묻지 않고 설치), `OMM_SKIP_INSTAGRAM=1`(인스타그램 건너뛰기), `OMM_YES=1`(묻지 않고 설치).
 </details>
 
 ### 2. 처음 실행: 1분짜리 안내

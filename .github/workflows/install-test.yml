@@ -28,6 +28,7 @@ jobs:
       - name: Install with the one-line installer
         env:
           OMM_INSTAGRAM: "1"
+          OMM_YES: "1"
           OMM_NO_OPEN: "1"
         run: |
           PATH=/usr/bin:/bin:/usr/sbin:/sbin
