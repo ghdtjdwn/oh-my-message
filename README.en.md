@@ -28,15 +28,39 @@ So oh-my-message **keeps your messengers and changes only how they look**:
 
 ## How to use it
 
-### 1. Install
+### 1. Install (one command)
+
+1. Open KakaoTalk for Mac and sign in.
+2. Open **Terminal** (search for `Terminal` in Spotlight, or Applications → Utilities → Terminal).
+3. Paste this line and press <kbd>Return</kbd>.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
+```
+
+The app opens by itself in 1 to 3 minutes. From there, follow the walkthrough in the app.
+
+- **If it says Xcode Command Line Tools are needed:** these are Apple's free developer tools. Click **Install** in the window that opens, wait for it to finish (5 to 10 minutes), then paste the same command again.
+- **You won't see an "unidentified developer" warning.** The app is built on your Mac instead of downloaded. This project is not notarized by Apple.
+- The app runs from the `~/.oh-my-message` folder. Don't delete it.
+
+<details>
+<summary>What the command does / installing by hand</summary>
+
+[`scripts/get.sh`](scripts/get.sh) downloads this repository to `~/.oh-my-message` and runs [`scripts/install.sh`](scripts/install.sh), which:
+
+1. Puts the KakaoTalk engine (a patched [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli)) in `~/.local/bin`. It downloads the copy that GitHub Actions built from this repository's patches (the [engine release](https://github.com/ghdtjdwn/oh-my-message/releases/tag/engine)). Add `OMM_BUILD_ENGINE=1` to build it yourself (needs Rust).
+2. Installs instagram-cli for Instagram if [Homebrew](https://brew.sh) is there. Without Homebrew it skips this step, and KakaoTalk still works.
+3. Builds two small macOS apps with Swift (the window app, and the agent that holds the permissions), puts them in `~/Applications` and `~/Library/Application Support/oh-my-message`, and opens the app.
+
+You can also download it to a folder of your choice:
 
 ```sh
 git clone https://github.com/ghdtjdwn/oh-my-message.git
 cd oh-my-message
 ./scripts/install.sh
 ```
-
-The script checks what's missing, builds everything and opens the app (`~/Applications/oh-my-message.app`). The first run takes a few minutes. Keep the folder: the app runs from it.
+</details>
 
 ### 2. First launch: a one-minute walkthrough
 
@@ -88,12 +112,12 @@ The button at the top right opens Settings:
 
 ## Requirements
 
-- macOS 13 or later
+- macOS 13 or later (Apple silicon or Intel)
 - [KakaoTalk for Mac](https://apps.apple.com/app/id869223134), signed in. English or Korean UI both work.
-- [Homebrew](https://brew.sh) and Xcode Command Line Tools (`xcode-select --install`)
-- An Instagram account (optional)
+- Xcode Command Line Tools (the install command opens the installer if they're missing)
+- For Instagram: [Homebrew](https://brew.sh) and an Instagram account (optional)
 
-The install script builds a patched [openkakao-cli](https://github.com/JungHoonGhae/openkakao-cli) with Rust (installed through Homebrew if missing). It also builds two small macOS apps with Swift.
+Nothing costs money.
 
 ## How it works
 
@@ -171,10 +195,21 @@ Please keep chat contents, chat names, phone numbers and other personal data out
 
 ## Update and uninstall
 
+**Update:** run the install command again. Your settings and permissions stay.
+
 ```sh
-git pull && ./scripts/install.sh     # update
-./scripts/uninstall.sh               # remove the apps, the omm command, settings and caches
+curl -fsSL https://raw.githubusercontent.com/ghdtjdwn/oh-my-message/main/scripts/get.sh | sh
 ```
+
+Once in a while an update changes the agent. The install then prints `built agent`, and you need to turn the permissions on again (see the first Troubleshooting item).
+
+**Uninstall:** removes the apps, the `omm` command, settings and caches. KakaoTalk and your sign-in stay.
+
+```sh
+~/.oh-my-message/scripts/uninstall.sh && rm -rf ~/.oh-my-message
+```
+
+If you installed by hand, update with `git pull && ./scripts/install.sh` and uninstall with `./scripts/uninstall.sh` in that folder.
 
 ## Development
 
