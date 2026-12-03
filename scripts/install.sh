@@ -3,8 +3,9 @@
 #   ./scripts/install.sh
 # 하는 일: 필요한 도구 확인 → 패치한 openkakao-cli 받기(없으면 빌드) → instagram-cli 설치(선택) → 도우미 빌드 → omm 연결 → 앱 빌드 → 앱 열기
 # 다시 실행해도 안전함(업데이트할 때도 git pull 후 다시 실행). 이 폴더를 지우면 앱이 동작하지 않음.
-# 환경 변수: APP_NAME(앱 이름, 기본 oh-my-message), OMM_BUILD_ENGINE=1(엔진을 받지 않고 직접 빌드), OMM_SKIP_INSTAGRAM=1(인스타 건너뜀), OMM_NO_OPEN=1(끝나고 앱을 열지 않음)
+# 환경 변수: APP_NAME(앱 이름, 기본 oh-my-message), OMM_BUILD_ENGINE=1(엔진을 받지 않고 직접 빌드), OMM_SKIP_INSTAGRAM=1(인스타 건너뜀), OMM_INSTAGRAM=1(Homebrew가 없으면 묻지 않고 설치), OMM_NO_OPEN=1(끝나고 앱을 열지 않음)
 set -eu
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"  # 방금 설치했거나 셸에 등록 안 된 Homebrew도 찾음
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="${APP_NAME:-oh-my-message}"
 BIN="$HOME/.local/bin"
@@ -12,6 +13,14 @@ WORK="${OMM_BUILD_DIR:-$HOME/.cache/oh-my-message/build}"
 OPENKAKAO_TAG="$(cat "$ROOT/patches/openkakao-cli/TAG")"  # 패치가 기준으로 삼는 버전
 ENGINE_URL="https://github.com/ghdtjdwn/oh-my-message/releases/download/engine"
 
+# Homebrew가 없을 때 인스타그램용으로 설치할지: OMM_INSTAGRAM=1이면 묻지 않고 설치, 터미널이 없으면 건너뜀
+want_homebrew() {
+  [ "${OMM_INSTAGRAM:-0}" = 1 ] && return 0
+  ( exec </dev/tty ) 2>/dev/null || return 1
+  printf '\nInstagram DMs need Homebrew (free, about 5 minutes, asks for your Mac password).\n인스타그램 DM에는 Homebrew가 필요합니다(무료, 약 5분, Mac 암호 필요).\nInstall it now? 지금 설치할까요? [y/N] '
+  read -r ans </dev/tty || return 1
+  case "$ans" in [yY]*) return 0 ;; *) return 1 ;; esac
+}
 say() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 die() { printf '\n\033[31m%s\033[0m\n' "$1" >&2; exit 1; }
 
@@ -60,11 +69,17 @@ if [ "${OMM_SKIP_INSTAGRAM:-0}" = 1 ]; then
   say "Instagram: skipped (OMM_SKIP_INSTAGRAM=1)"
 elif command -v instagram-cli >/dev/null 2>&1; then
   say "Instagram: instagram-cli $(instagram-cli --version 2>/dev/null) is installed"
-elif ! command -v brew >/dev/null 2>&1; then
-  say "Instagram: skipped (needs Homebrew: https://brew.sh, then run this again). KakaoTalk works without it."
+elif ! command -v brew >/dev/null 2>&1 && ! want_homebrew; then
+  say "Instagram: skipped (needs Homebrew). KakaoTalk works without it. For Instagram later: OMM_INSTAGRAM=1 and the same install command."
 else
+  if ! command -v brew >/dev/null 2>&1; then
+    say "Installing Homebrew (free, used for Instagram, about 5 minutes)"
+    # 암호를 먼저 받아 둠(sudo -v): NONINTERACTIVE 설치는 암호를 묻지 않고 실패함
+    { sudo -v && NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; } ||
+      echo "Homebrew could not be installed. KakaoTalk still works; see https://brew.sh for Instagram."
+  fi
   say "Instagram: installing instagram-cli (optional, used for Instagram DMs)"
-  brew tap supreme-gg-gg/tap && brew install instagram-cli || echo "instagram-cli could not be installed. KakaoTalk still works; run this script again later for Instagram."
+  command -v brew >/dev/null 2>&1 && brew tap supreme-gg-gg/tap && brew install instagram-cli || echo "instagram-cli could not be installed. KakaoTalk still works; run this script again later for Instagram."
 fi
 command -v ffmpeg >/dev/null 2>&1 || echo "Optional: brew install ffmpeg to send mov and other videos to Instagram."
 
