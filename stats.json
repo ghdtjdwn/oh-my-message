@@ -139,6 +139,13 @@
    "stats/update": 1,
    "engine/openkakao-cli-v1.19.4-2482d938121b.tar.gz": 14,
    "engine/openkakao-cli-v1.19.4-63b888c9653e.tar.gz": 3
+  },
+  "2026-12-23": {
+   "stats/install": 0,
+   "stats/uninstall": 1,
+   "stats/update": 1,
+   "engine/openkakao-cli-v1.19.4-2482d938121b.tar.gz": 14,
+   "engine/openkakao-cli-v1.19.4-63b888c9653e.tar.gz": 3
   }
  },
  "repo": {
@@ -257,6 +264,12 @@
    "open_issues_count": 0
   },
   "2026-12-22": {
+   "stargazers_count": 0,
+   "forks_count": 0,
+   "subscribers_count": 0,
+   "open_issues_count": 0
+  },
+  "2026-12-23": {
    "stargazers_count": 0,
    "forks_count": 0,
    "subscribers_count": 0,
